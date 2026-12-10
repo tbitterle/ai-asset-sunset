@@ -95,6 +95,16 @@ spec:
         In heads-up, add a deprecation object to buffered JSON responses
         (MCP result._meta, A2A result.metadata). Never applied to SSE/streams.
       default: true
+    bufferChunkedResponses:
+      type: boolean
+      description: >-
+        In heads-up, also decorate JSON-RPC JSON responses sent without a
+        content-length (chunked, as most MCP and A2A servers answer). The body
+        is buffered; one larger than maxBodyRewriteBytes is forwarded unchanged.
+        Turn off if the asset can return JSON responses larger than the
+        gateway's buffer limit (FLEX_DOWNSTREAM_CONNECTION_BUFFER_LIMIT_BYTES,
+        1 MB by default); then only responses with a declared length are decorated.
+      default: true
     annotateToolDescriptions:
       type: boolean
       description: In heads-up, append the notice to every tool description in MCP tools/list responses.

@@ -69,6 +69,7 @@ pub struct Settings {
     pub llm_assistant_message: bool,
     pub disclosure: Disclosure,
     pub inject_body_metadata: bool,
+    pub buffer_chunked_responses: bool,
     pub annotate_tool_descriptions: bool,
     pub max_body_rewrite_bytes: usize,
     pub task_grace: Duration,
@@ -200,6 +201,7 @@ impl Settings {
                 _ => Disclosure::Standard,
             },
             inject_body_metadata: c.inject_body_metadata.unwrap_or(true),
+            buffer_chunked_responses: c.buffer_chunked_responses.unwrap_or(true),
             annotate_tool_descriptions: c.annotate_tool_descriptions.unwrap_or(false),
             max_body_rewrite_bytes: c
                 .max_body_rewrite_bytes
@@ -319,6 +321,7 @@ mod tests {
             llm_tombstone_style: None,
             disclosure: None,
             inject_body_metadata: None,
+            buffer_chunked_responses: None,
             annotate_tool_descriptions: None,
             max_body_rewrite_bytes: None,
             task_grace_minutes: Some(60),

@@ -13,7 +13,8 @@
 | `mcpTombstoneStyle` | toolResult/jsonRpcError | toolResult | `toolResult` is LLM-visible |
 | `llmTombstoneStyle` | error/assistantMessage | error | `assistantMessage` is for human chat UIs only, never for streams |
 | `disclosure` | minimal/standard/full | standard | See FAQ |
-| `injectBodyMetadata` | boolean | true | Heads-up JSON responses with a declared `content-length` ≤ `maxBodyRewriteBytes` only; chunked, SSE and compressed responses get headers only |
+| `injectBodyMetadata` | boolean | true | Heads-up MCP / A2A JSON responses ≤ `maxBodyRewriteBytes` get the notice object. SSE, compressed, LLM and REST responses get headers only |
+| `bufferChunkedResponses` | boolean | true | Also decorate MCP / A2A JSON responses sent without a `content-length` (chunked). A chunked body over `maxBodyRewriteBytes` is forwarded unchanged. Turn off if the asset can answer with JSON over the gateway buffer limit (1 MB default), see *Body buffering* |
 | `annotateToolDescriptions` | boolean | false | Appends the notice to MCP tool descriptions in heads-up |
 | `maxBodyRewriteBytes` | integer | 262144 | 1 KiB – 1 MiB. Cap for every body the policy reads: heads-up JSON responses it decorates, and JSON requests it peeks or answers in tombstone. Non-JSON, compressed or larger bodies are never buffered (see below) |
 | `taskGraceMinutes` | integer | 1440 | Running A2A/MCP task follow-ups keep working after sunset (capped at `switchOffAt`). **Only when `protocol` is `mcp` or `a2a`**, never in `auto` |
@@ -31,7 +32,9 @@
 | JSON without `content-length` (chunked, some HTTP/2 clients) | Not peeked: headers only | Buffered (the asset is retired; the id is needed); ignored above the cap |
 | Anything else: uploads, form data, binary, compressed, larger bodies | Never buffered | Never buffered: answered from the headers alone (REST → RFC 9457 410, MCP → tool error with `id: null`) |
 
-The heads-up peek requires a declared length on purpose: a live asset must never reach the gateway's `FLEX_DOWNSTREAM_CONNECTION_BUFFER_LIMIT_BYTES` (default 1 MB, answered with a 500) because of this policy.
+**Responses (heads-up).** MCP / A2A JSON responses with a declared length ≤ `maxBodyRewriteBytes` are decorated; with a larger declared length they are never buffered. Chunked JSON responses are buffered while `bufferChunkedResponses` is on and left unchanged when the body turns out larger than the cap. A chunked response larger than `FLEX_DOWNSTREAM_CONNECTION_BUFFER_LIMIT_BYTES` cannot be rescued once buffered (measured: a 2 MB chunked body was cut off after the headers), so switch `bufferChunkedResponses` off for assets with very large JSON results. SSE, LLM and REST responses are never buffered.
+
+The heads-up request peek requires a declared length on purpose: a live asset must never reach the gateway's `FLEX_DOWNSTREAM_CONNECTION_BUFFER_LIMIT_BYTES` (default 1 MB, answered with a 500) because of this policy.
 
 ## Violation volume
 

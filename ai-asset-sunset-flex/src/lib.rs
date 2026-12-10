@@ -296,18 +296,25 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Set
     if !ctype.starts_with("application/json") {
         return; // SSE / streams / anything else: headers only, never buffer.
     }
-    let len = h.header("content-length").and_then(|v| v.parse::<usize>().ok());
-    match len {
-        Some(l) if l <= s.max_body_rewrite_bytes => {}
-        _ => return, // unknown (chunked) or too large: headers only.
-    }
     if h.header("content-encoding").map_or(false, |e| !e.eq_ignore_ascii_case("identity")) {
         return; // compressed body: do not touch.
+    }
+    // Declared length: decorate only within the cap. No length (chunked, as most MCP
+    // Streamable HTTP servers and LLM APIs answer): buffer only when bufferChunkedResponses
+    // is on, and leave a body larger than the cap unchanged (see decorate_capped).
+    match h.header("content-length").map(|v| v.trim().parse::<usize>()) {
+        Some(Ok(l)) if l <= s.max_body_rewrite_bytes => {}
+        Some(_) => return, // too large or unparseable: headers only, never buffered.
+        None if s.buffer_chunked_responses => {}
+        None => return,
     }
     // Headers cannot change after the body state; drop content-length first.
     h.remove_header("content-length");
     let bs = hs.into_body_state().await;
     let body = bs.handler().body();
+    if body.len() > s.max_body_rewrite_bytes {
+        return; // chunked body over the cap: forwarded unchanged.
+    }
     let proto = if ctx.a2a { Proto::A2aJsonRpcV1 } else { Proto::Mcp };
     let n = notice::notice(&s, phase, ctx.identified);
     if let Some(new_body) = notice::decorate_jsonrpc(&body, proto, &s, &n) {

@@ -439,4 +439,74 @@ mod tests {
             .with_body(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"a"}}"#));
         assert_eq!(body_json(&r)["id"], 77);
     }
+    fn upstream_chunked(body: &str) -> Rc<TraceBackend<UnitHttpResponse>> {
+        Rc::new(TraceBackend::new(
+            UnitHttpResponse::new(200).with_header("content-type", "application/json").with_body(body.to_string()),
+        ))
+    }
+
+    fn mcp_cl(method: &str) -> UnitHttpRequest {
+        let b = json!({"jsonrpc":"2.0","id":42,"method":method,"params":{}}).to_string();
+        UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
+            .with_header("mcp-protocol-version", "2025-06-18").with_header("content-length", &b.len().to_string()).with_body(b)
+    }
+
+    // T32 heads-up: chunked (no content-length) MCP JSON response is decorated (real servers answer chunked)
+    #[test]
+    fn t32_heads_up_chunked_mcp_response_decorated() {
+        let up = r#"{"jsonrpc":"2.0","id":42,"result":{"tools":[]}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        let r = t.request(mcp_cl("tools/list"));
+        assert_eq!(body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+    }
+
+    // T33 heads-up: chunked A2A v1.0 response decorated inside result.message
+    #[test]
+    fn t33_heads_up_chunked_a2a_v10_decorated() {
+        let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        let b = a2a_body("SendMessage");
+        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        assert_eq!(body_json(&r)["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated");
+    }
+
+    // T34 heads-up: chunked body over maxBodyRewriteBytes is forwarded byte-for-byte
+    #[test]
+    fn t34_heads_up_chunked_over_cap_unchanged() {
+        let big = "x".repeat(2000);
+        let up = format!(r#"{{"jsonrpc":"2.0","id":42,"result":{{"tools":[],"pad":"{big}"}}}}"#);
+        let mut t = UnitTestBuilder::default().with_config(cfg(PAST, FUTURE, FUTURE2, json!({"maxBodyRewriteBytes": 1024})))
+            .with_backend(upstream_chunked(&up)).with_entrypoint(crate::configure);
+        let r = t.request(mcp_cl("tools/list"));
+        assert_eq!(r.body(), up.as_bytes());
+        assert!(r.header("sunset").is_some(), "headers still added");
+    }
+
+    // T35 bufferChunkedResponses=false: chunked stays untouched, fixed-length still decorated
+    #[test]
+    fn t35_buffer_chunked_off() {
+        let up = r#"{"jsonrpc":"2.0","id":42,"result":{"tools":[]}}"#;
+        let c = cfg(PAST, FUTURE, FUTURE2, json!({"bufferChunkedResponses": false}));
+        let mut t = UnitTestBuilder::default().with_config(c.clone()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        assert_eq!(t.request(mcp_cl("tools/list")).body(), up.as_bytes());
+        let mut t2 = UnitTestBuilder::default().with_config(c).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        assert_eq!(body_json(&t2.request(mcp_cl("tools/list")))["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+    }
+
+    // T36 heads-up: chunked SSE and chunked LLM JSON are never buffered
+    #[test]
+    fn t36_chunked_sse_and_llm_untouched() {
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}\n\n";
+        let be = Rc::new(TraceBackend::new(UnitHttpResponse::new(200).with_header("content-type", "text/event-stream").with_body(sse.to_string())));
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(be).with_entrypoint(crate::configure);
+        assert_eq!(t.request(mcp_cl("tools/call")).body(), sse.as_bytes());
+        let llm = r#"{"id":"c1","object":"chat.completion","choices":[]}"#;
+        let mut t2 = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(llm)).with_entrypoint(crate::configure);
+        let b = r#"{"model":"m","messages":[]}"#;
+        let r = t2.request(UnitHttpRequest::post().with_path("/v1/chat/completions").with_header("content-type", "application/json")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        assert_eq!(r.body(), llm.as_bytes());
+        assert!(r.header("deprecation").is_some());
+    }
 }
