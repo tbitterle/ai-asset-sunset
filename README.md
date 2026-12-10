@@ -18,7 +18,7 @@ An Omni Gateway policy that retires an asset in three dated phases:
 | | |
 |---|---|
 | Asset types | `http`, `rest`, `mcp`, `a2a`, `a2a_v1`, `llm` |
-| Min. gateway | Omni/Flex Gateway 1.12.1 (stop-iteration) |
+| Min. gateway | Omni Gateway 1.12.1 (declared `--min-runtime-version`; PDK stop-iteration needs ≥ 1.11.4); tested on managed 1.14.4 |
 | PDK | 1.10.0, Rust 1.89 (PDK 1.10 deps need it), `wasm32-wasip1` |
 | Placement | **After** your auth policy (Client ID Enforcement / JWT); for MCP, after MCP Support |
 | Identity | Only from the PDK `Authentication` object, never from raw headers |
@@ -35,17 +35,16 @@ docs/                         the 4 catalog tabs: overview, configuration, examp
 ## Build and test
 ```sh
 cd ai-asset-sunset-definition && make build          # needs anypoint-cli-v4 PDK plugin
-cd ../ai-asset-sunset-flex && cargo test --lib        # 37 unit + pdk-unit tests
+cd ../ai-asset-sunset-flex && cargo test             # 48 unit + pdk-unit tests
 make build-asset-files && make build && make run      # local Flex 1.12.1 in Docker
 ```
 See `../test-plan.md` for the full local and online test plan, and `../red-team-10-attacks.md` for the threat model.
 
-## Validation status (2026-11-10)
-- **Not compiled yet.** The authoring machine has no Rust toolchain. Code and tests are written against the PDK 1.10 APIs documented in `omni-gateway-pdk-skills` v1.10.0. Run `cargo test` before trusting any behaviour.
-- `src/generated/config.rs` is a hand-written mirror of `gcl.yaml`. `make build-asset-files` regenerates it.
-- The pdk-unit tests assume the unit-test clock starts near wall time. If it doesn't, adapt them with `tester.sleep()`.
+## Validation status (2026-12-10)
+- `cargo test`: 48/48 (unit + pdk-unit), including the P4A review fixes (GitHub issues #1–#3) and mutation checks.
+- Integration tests against A2D mocks (MCP, A2A v0.3 + v1.0, LLM) on managed Omni Gateway and in Local Mode: see `test-report-2026-12-10-a2d.md` in the project folder.
 
 ## Related
-- `Data-Contract-Version-Gate` (p4a): version-based deprecation, driven by a client-declared contract version.
-- `ai-asset-sunset-ruleset`: catalog governance for deprecated assets.
+- Data Contract Version Gate (p4a): version-based deprecation, driven by a client-declared contract version.
+- A companion ruleset for notice-period rules is planned (not in the P4A catalog yet).
 - Skill `ai-asset-sunset`: plan, apply, notify and run the switch-off gate.

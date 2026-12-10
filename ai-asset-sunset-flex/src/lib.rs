@@ -142,18 +142,35 @@ async fn request_filter(
     let c = caller(&auth);
     let identified = c.client_id.is_some();
 
-    // Decide the buffering strategy BEFORE touching the request: a policy that may answer
-    // locally must buffer headers+body atomically, otherwise Envoy starts proxying upstream
-    // in parallel and the upstream reply can win the race (pdk-stop-execution).
+    // Always look at the headers first (Sunset issue #2). The body is only needed to build a
+    // JSON-RPC / LLM answer or to detect the protocol, so it is buffered only for JSON requests
+    // with a known content-length below maxBodyRewriteBytes. Moving from the headers state to the
+    // headers+body state pauses the headers in the same callback, so Envoy cannot start proxying
+    // upstream while the body is read (no race with a local answer, pdk-stop-execution).
+    let hs = state.into_headers_state().await;
+    let (method, path, a2a_version, mcp_header, ack, small_json, sized_json) = {
+        let h = hs.handler();
+        (
+            h.header(":method").unwrap_or_default(),
+            h.header(":path").unwrap_or_default(),
+            h.header("a2a-version"),
+            h.header("mcp-protocol-version").is_some() || h.header("mcp-session-id").is_some(),
+            h.header(ACK_HEADER),
+            hs.contains_body() && body_is_small_json(h, s.max_body_rewrite_bytes, true),
+            hs.contains_body() && body_is_small_json(h, s.max_body_rewrite_bytes, false),
+        )
+    };
+    let agent_card = path.contains("/.well-known/agent");
+
     if phase::may_tombstone(&s, phase, c.client_id.as_deref(), now) {
-        let hb = state.into_headers_body_state().await;
-        let h = hb.handler();
-        let method = h.header(":method").unwrap_or_default();
-        let path = h.header(":path").unwrap_or_default();
-        let a2a_version = h.header("a2a-version");
-        let mcp_header = h.header("mcp-protocol-version").is_some() || h.header("mcp-session-id").is_some();
-        let ack = h.header(ACK_HEADER);
-        let body: Option<Value> = if hb.contains_body() { serde_json::from_slice(&h.body()).ok() } else { None };
+        // Non-JSON, chunked or oversized requests are answered from the headers alone.
+        let (body, hb) = if small_json {
+            let hb = hs.into_headers_body_state().await;
+            let b = parse_capped(&hb.handler().body(), s.max_body_rewrite_bytes);
+            (b, Some(hb))
+        } else {
+            (None, None)
+        };
         let info = ReqInfo { method: &method, path: &path, a2a_version: a2a_version.as_deref(), mcp_header, body: body.as_ref() };
         let proto = notice::detect(&s.protocol, &info);
         // Task grace is a protocol feature: in 'auto' mode a caller could forge `a2a-version` on a
@@ -175,15 +192,14 @@ async fn request_filter(
         match phase::decide(&s, now, c.client_id.as_deref(), kind) {
             Decision::Tombstone { why } => {
                 evidence(&s, phase, "tombstone", &c, &rpc, ack, Some(why));
+                // Enforcement event: the only place a Policy Violation is raised (issue #1).
                 violation(&s, pv, &c);
+                drop(hb);
                 return Flow::Break(tombstone(&s, proto, phase, &method, body.as_ref(), identified, now));
             }
             Decision::HeadsUp { exempt, reason } => {
                 let outcome = if exempt { "exempt" } else { "forwarded" };
                 evidence(&s, phase, outcome, &c, &rpc, ack, reason.as_deref());
-                if !exempt && reason.is_none() {
-                    violation(&s, pv, &c);
-                }
                 let a2a = matches!(proto, Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson);
                 return Flow::Continue(Ctx {
                     decorate: true,
@@ -191,28 +207,69 @@ async fn request_filter(
                     identified,
                     a2a,
                     rpc: a2a || proto == Proto::Mcp,
-                    agent_card: path.contains("/.well-known/agent"),
+                    agent_card,
                 });
             }
             Decision::Pass => return Flow::Continue(Ctx::default()),
         }
     }
 
-    // Heads-up path: headers only, never buffer the request (no latency for streaming clients).
-    let hs = state.into_headers_state().await;
-    let h = hs.handler();
-    let method = h.header(":method").unwrap_or_default();
-    let path = h.header(":path").unwrap_or_default();
-    let agent_card = path.contains("/.well-known/agent");
-    let a2a = s.protocol == "a2a" || (s.protocol == "auto" && (h.header("a2a-version").is_some() || agent_card));
-    let mcp = s.protocol == "mcp"
-        || (s.protocol == "auto" && (h.header("mcp-protocol-version").is_some() || h.header("mcp-session-id").is_some()));
+    // Heads-up path. Protocol from config or headers; in 'auto' without a protocol header, a
+    // small JSON POST body is peeked (bounded by maxBodyRewriteBytes) so legacy A2A v0.3
+    // JSON-RPC (message/send without an a2a-version header) is recognised and gets the
+    // result.metadata notice, like the tombstone path (issue #3). Streams, uploads and large
+    // bodies are never buffered.
+    let header_proto = if s.protocol != "auto" {
+        Some(s.protocol.clone())
+    } else if a2a_version.is_some() || agent_card {
+        Some("a2a".to_string())
+    } else if mcp_header {
+        Some("mcp".to_string())
+    } else {
+        None
+    };
+    let (a2a, mcp, rpc_method) = match header_proto.as_deref() {
+        Some(p) => (p == "a2a", p == "mcp", method.clone()),
+        // Only with a declared content-length: a live asset must never hit the gateway's
+        // buffer limit (FLEX_DOWNSTREAM_CONNECTION_BUFFER_LIMIT_BYTES -> 500) because of the peek.
+        None if sized_json && method == "POST" => {
+            let hb = hs.into_headers_body_state().await;
+            let body = parse_capped(&hb.handler().body(), s.max_body_rewrite_bytes);
+            let info = ReqInfo { method: &method, path: &path, a2a_version: None, mcp_header: false, body: body.as_ref() };
+            let proto = notice::detect("auto", &info);
+            let a2a = matches!(proto, Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1);
+            (a2a, proto == Proto::Mcp, notice::jsonrpc_method(body.as_ref()).unwrap_or(method.clone()))
+        }
+        None => (false, false, method.clone()),
+    };
     let exempt = s.exemption_for(c.client_id.as_deref(), now).is_some();
-    evidence(&s, phase, if exempt { "exempt" } else { "forwarded" }, &c, &method, h.header(ACK_HEADER), None);
-    if !exempt {
-        violation(&s, pv, &c);
-    }
+    evidence(&s, phase, if exempt { "exempt" } else { "forwarded" }, &c, &rpc_method, ack, None);
+    // No Policy Violation for forwarded heads-up calls (issue #1): the evidence line above is
+    // the per-call record; violations are reserved for local answers (tombstone/brownout).
     Flow::Continue(Ctx { decorate: true, phase: Some(phase), identified, a2a, rpc: a2a || mcp, agent_card })
+}
+
+fn parse_capped(b: &[u8], cap: usize) -> Option<Value> {
+    if b.len() > cap {
+        return None;
+    }
+    serde_json::from_slice(b).ok()
+}
+
+/// JSON request (application/json or +json), not compressed, whose declared content-length is
+/// within the cap. `allow_unknown_length` (tombstone only): without a content-length (HTTP/2,
+/// chunked) the request is still buffered because a JSON-RPC answer needs the request id; the
+/// parsed body is ignored above the cap.
+fn body_is_small_json(h: &dyn HeadersHandler, cap: usize, allow_unknown_length: bool) -> bool {
+    let ctype = h.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let media = ctype.split(';').next().unwrap_or("").trim().to_string();
+    let json = media == "application/json" || media.ends_with("+json");
+    let len_ok = match h.header("content-length") {
+        Some(v) => v.trim().parse::<usize>().map_or(false, |l| l <= cap),
+        None => allow_unknown_length,
+    };
+    let identity = h.header("content-encoding").map_or(true, |e| e.eq_ignore_ascii_case("identity"));
+    json && len_ok && identity
 }
 
 async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Settings>) {
@@ -286,7 +343,7 @@ async fn configure(
                         let _ = rs.into_headers_state().await;
                         return Flow::Continue(Ctx::default());
                     }
-                    let _hb = rs.into_headers_body_state().await;
+                    let _hs = rs.into_headers_state().await;
                     let body = br#"{"title":"Asset sunset","status":410}"#.to_vec();
                     Flow::Break(
                         Response::new(410)

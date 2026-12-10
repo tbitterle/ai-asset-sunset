@@ -86,8 +86,8 @@ mod tests {
         assert!(r.header("link").unwrap().contains("rel=\"deprecation\""));
         assert_eq!(r.header("x-p4a-sunset-phase").unwrap(), "heads-up");
         let upstream_req = backend.next().expect("upstream must be called");
-        // pdk-unit 1.10 exposes request-phase properties (violation) on the forwarded request.
-        assert!(upstream_req.violation().is_some(), "deprecated call must be reported as violation");
+        // Issue #1: forwarded heads-up calls never raise a Policy Violation (default false).
+        assert!(upstream_req.violation().is_none(), "heads-up must not raise a violation by default");
     }
 
     // T03 — heads-up injects _meta into a buffered MCP JSON response
@@ -294,5 +294,149 @@ mod tests {
         );
         let v = body_json(&r);
         assert_eq!(v.as_array().unwrap().len(), 2);
+    }
+
+    // ---- Tommaso review, GitHub issues #1-#3 (2026-12-10) ----
+
+    fn a2a_body(method: &str) -> String {
+        json!({"jsonrpc":"2.0","id":"r7","method":method,"params":{"message":{"role":"user","parts":[{"kind":"text","text":"hi"}]}}}).to_string()
+    }
+
+    // T21 (#1) emitViolation defaults to false and never fires on forwarded heads-up calls, even when true
+    #[test]
+    fn t21_no_violation_on_heads_up_even_when_enabled() {
+        let backend = upstream_json(r#"{"ok":true}"#);
+        let mut t = UnitTestBuilder::default()
+            .with_config(cfg(PAST, FUTURE, FUTURE2, json!({"emitViolation": true})))
+            .with_backend(Rc::clone(&backend))
+            .with_entrypoint(crate::configure);
+        let r = t.request(UnitHttpRequest::get().with_path("/orders"));
+        assert_eq!(r.status_code(), 200);
+        assert!(backend.next().expect("upstream called").violation().is_none());
+    }
+
+    // T22 (#1) default config: settings carry emit_violation = false
+    #[test]
+    fn t22_emit_violation_default_false() {
+        let c: crate::generated::config::Config = serde_json::from_str(&heads_up()).unwrap();
+        let s = crate::phase::Settings::from_config(&c).ok().unwrap();
+        assert!(!s.emit_violation);
+    }
+
+    // T23 (#2) tombstone: non-JSON body is NOT buffered/parsed (JSON-RPC id never read)
+    #[test]
+    fn t23_tombstone_non_json_not_buffered() {
+        let backend = upstream_json("{}");
+        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let body = r#"{"jsonrpc":"2.0","id":99,"method":"tools/call"}"#;
+        let r = t.request(
+            UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/octet-stream")
+                .with_header("content-length", &body.len().to_string())
+                .with_header("mcp-protocol-version", "2025-06-18").with_body(body),
+        );
+        assert!(backend.next().is_none(), "upstream must NOT be called");
+        let v = body_json(&r);
+        assert!(v["id"].is_null(), "body must not have been parsed for a non-JSON content-type: {v}");
+    }
+
+    // T24 (#2) tombstone: plain REST upload answered 410 without buffering, upstream not called
+    #[test]
+    fn t24_tombstone_rest_upload() {
+        let backend = upstream_json("{}");
+        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let blob = "x".repeat(4096);
+        let r = t.request(
+            UnitHttpRequest::post().with_path("/upload").with_header("content-type", "multipart/form-data; boundary=b")
+                .with_header("content-length", &blob.len().to_string()).with_body(blob),
+        );
+        assert_eq!(r.status_code(), 410);
+        assert_eq!(r.header("content-type").unwrap(), "application/problem+json");
+        assert!(backend.next().is_none());
+    }
+
+    // T25 (#2) tombstone: JSON above maxBodyRewriteBytes is not buffered (id stays null)
+    #[test]
+    fn t25_tombstone_oversize_json_not_buffered() {
+        let mut t = UnitTestBuilder::default()
+            .with_config(cfg(PAST, PAST2, FUTURE, json!({"maxBodyRewriteBytes": 1024})))
+            .with_entrypoint(crate::configure);
+        let pad = "y".repeat(2000);
+        let body = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"pad":pad}}).to_string();
+        let r = t.request(
+            UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
+                .with_header("content-length", &body.len().to_string())
+                .with_header("mcp-protocol-version", "2025-06-18").with_body(body),
+        );
+        assert!(body_json(&r)["id"].is_null());
+    }
+
+    // T26 (#3) heads-up, protocol auto: legacy A2A v0.3 message/send WITHOUT a2a-version header gets result.metadata
+    #[test]
+    fn t26_heads_up_a2a_v03_auto_decorated() {
+        let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"kind":"message","role":"agent","parts":[{"kind":"text","text":"ok"}]}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let b = a2a_body("message/send");
+        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let v = body_json(&r);
+        assert_eq!(v["result"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated", "{v}");
+        assert!(v["result"].get("_meta").is_none());
+    }
+
+    // T27 (#3) heads-up, protocol auto: A2A v1.0 SendMessage without header is decorated the same way
+    #[test]
+    fn t27_heads_up_a2a_v10_auto_decorated() {
+        let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let b = a2a_body("SendMessage");
+        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let v = body_json(&r);
+        assert_eq!(v["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated", "{v}");
+        assert!(v["result"].get("metadata").is_none(), "no unknown sibling next to the v1.0 oneof");
+    }
+
+    // T28 (#3) heads-up auto: MCP without mcp headers is detected from the body and gets _meta
+    #[test]
+    fn t28_heads_up_mcp_auto_body_peek() {
+        let up = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let b = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let r = t.request(UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        assert_eq!(body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+    }
+
+    // T29 (#2/#3) heads-up: non-JSON POST is not peeked and its response is not rewritten
+    #[test]
+    fn t29_heads_up_non_json_not_peeked() {
+        let up = r#"{"jsonrpc":"2.0","id":1,"result":{"x":1}}"#;
+        let backend = upstream_json(up);
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let b = r#"{"jsonrpc":"2.0","id":1,"method":"message/send"}"#;
+        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "text/plain")
+            .with_header("content-length", &b.len().to_string()).with_body(b));
+        assert_eq!(r.body(), up.as_bytes(), "response untouched");
+        assert!(r.header("sunset").is_some(), "headers still added");
+        assert_eq!(backend.next().expect("upstream called").body(), b.as_bytes(), "request body forwarded unchanged");
+    }
+
+    // T30 heads-up: JSON without content-length is never peeked (buffer-limit safety on live assets)
+    #[test]
+    fn t30_heads_up_unknown_length_json_not_peeked() {
+        let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"kind":"message"}}"#;
+        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json").with_body(a2a_body("message/send")));
+        assert_eq!(r.body(), up.as_bytes(), "not detected without a declared length, so not decorated");
+    }
+
+    // T31 tombstone: JSON without content-length is still buffered so the JSON-RPC id is echoed
+    #[test]
+    fn t31_tombstone_unknown_length_json_keeps_id() {
+        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let r = t.request(UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
+            .with_header("mcp-protocol-version", "2025-06-18")
+            .with_body(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"a"}}"#));
+        assert_eq!(body_json(&r)["id"], 77);
     }
 }

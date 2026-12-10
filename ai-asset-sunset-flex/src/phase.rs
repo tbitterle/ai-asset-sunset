@@ -206,7 +206,7 @@ impl Settings {
                 .unwrap_or(262_144)
                 .clamp(1024, 1_048_576) as usize,
             task_grace: Duration::minutes(c.task_grace_minutes.unwrap_or(1440).clamp(0, 20_160)),
-            emit_violation: c.emit_violation.unwrap_or(true),
+            emit_violation: c.emit_violation.unwrap_or(false),
             cache_clamp_seconds: c.cache_clamp_seconds.unwrap_or(3600).max(0),
         })
     }

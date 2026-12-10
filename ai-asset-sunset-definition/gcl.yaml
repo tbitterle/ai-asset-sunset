@@ -59,8 +59,11 @@ spec:
     protocol:
       type: string
       description: >-
-        Response shape. 'auto' detects MCP / A2A / LLM (OpenAI-compatible) /
-        plain HTTP from method, path, headers and JSON-RPC body.
+        Response shape. 'auto' detects MCP / A2A (v0.3 and v1.0) / LLM
+        (OpenAI-compatible) / plain HTTP from method, path, headers and, for small
+        JSON POSTs, the JSON-RPC method (bounded peek, see maxBodyRewriteBytes).
+        Set 'mcp' or 'a2a' explicitly for an MCP server or agent to skip the peek
+        and to enable task grace.
       enum: [auto, mcp, a2a, llm, http]
       default: auto
     mcpTombstoneStyle:
@@ -98,7 +101,12 @@ spec:
       default: false
     maxBodyRewriteBytes:
       type: integer
-      description: Largest response body (bytes) the policy will rewrite in heads-up.
+      description: >-
+        Size cap (bytes) for any body the policy reads: JSON responses it decorates
+        in heads-up, and JSON requests it peeks to detect the protocol or to build a
+        JSON-RPC/LLM tombstone answer. Non-JSON, compressed or larger bodies are
+        never buffered; they get headers only (heads-up) or a header-based answer
+        (tombstone).
       default: 262144
       minimum: 1024
       maximum: 1048576
@@ -155,11 +163,13 @@ spec:
     emitViolation:
       type: boolean
       description: >-
-        Report a policy violation (with client app) for deprecated calls so an
-        API alert of type Policy Violation can notify the AI Steward. Only one
-        violation per request is kept by the gateway — disable if it would mask
-        violations of other policies.
-      default: true
+        Report a Policy Violation (with client app) only when the policy answers
+        locally (tombstone, brownout, identify-yourself), so an API alert of type
+        Policy Violation can notify the AI Steward. Forwarded heads-up calls never
+        raise one; they are logged as evidence lines. Off by default because the
+        gateway keeps only one violation per request and a busy retired asset can
+        flood alerts.
+      default: false
     cacheClampSeconds:
       type: integer
       description: In heads-up, clamp MCP tools/list ttlMs and agent card max-age to this value.

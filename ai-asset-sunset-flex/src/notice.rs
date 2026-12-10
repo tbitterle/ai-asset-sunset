@@ -135,13 +135,21 @@ pub struct ReqInfo<'a> {
 
 const LLM_PATHS: [&str; 5] = ["/chat/completions", "/completions", "/responses", "/messages", "/embeddings"];
 
+/// A2A v1.0 JSON-RPC method names (no MCP method is PascalCase).
+const A2A_V1_METHODS: [&str; 9] = [
+    "SendMessage", "SendStreamingMessage", "GetTask", "ListTasks", "CancelTask", "SubscribeToTask",
+    "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "GetExtendedAgentCard",
+];
+
 pub fn detect(configured: &str, r: &ReqInfo) -> Proto {
     let is_jsonrpc = r.body.map_or(false, |b| {
         b.get("jsonrpc").is_some() || b.as_array().map_or(false, |a| a.iter().any(|e| e.get("jsonrpc").is_some()))
     });
+    // v1.0 JSON-RPC methods are PascalCase (SendMessage, GetTask, ...); v0.3 uses message/send.
+    let v1_method = jsonrpc_method(r.body).map_or(false, |m| A2A_V1_METHODS.contains(&m.as_str()));
     let a2a = |r: &ReqInfo| {
         if is_jsonrpc {
-            if r.a2a_version.is_some() { Proto::A2aJsonRpcV1 } else { Proto::A2aJsonRpcLegacy }
+            if r.a2a_version.is_some() || v1_method { Proto::A2aJsonRpcV1 } else { Proto::A2aJsonRpcLegacy }
         } else {
             Proto::A2aHttpJson
         }
@@ -160,7 +168,7 @@ pub fn detect(configured: &str, r: &ReqInfo) -> Proto {
             }
             if is_jsonrpc {
                 let m = jsonrpc_method(r.body).unwrap_or_default();
-                if m.starts_with("message/") || m == "SendMessage" || m == "SendStreamingMessage" {
+                if m.starts_with("message/") || A2A_V1_METHODS.contains(&m.as_str()) {
                     return a2a(r);
                 }
                 return Proto::Mcp;
@@ -378,6 +386,17 @@ fn decorate_one(msg: &mut Value, proto_hint: Proto, s: &Settings, n: &Value) -> 
     };
     let a2a = matches!(proto_hint, Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1);
     let field = if a2a { "metadata" } else { "_meta" };
+    // A2A v1.0 SendMessage wraps the answer as {"task":{..}} or {"message":{..}}: put the notice
+    // into that object's own metadata so strict v1.0 clients see no unknown sibling field.
+    let result = if a2a && result.len() == 1 && matches!(result.get("task").or(result.get("message")), Some(Value::Object(_))) {
+        let k = if result.contains_key("task") { "task" } else { "message" };
+        match result.get_mut(k) {
+            Some(Value::Object(inner)) => inner,
+            _ => return false,
+        }
+    } else {
+        result
+    };
     let slot = result.entry(field.to_string()).or_insert_with(|| json!({}));
     if let Value::Object(o) = slot {
         o.insert(META_KEY.into(), n.clone());

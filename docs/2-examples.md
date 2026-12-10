@@ -34,3 +34,30 @@ sunset: Fri, 15 Jan 2027 00:00:00 GMT
 link: <https://example.com/deprecations/orders-mcp-v1>; rel="deprecation", <https://gw.example.com/orders-mcp-v2/mcp>; rel="successor-version"
 x-p4a-sunset-phase: heads-up
 ```
+
+## Agent (A2A v0.3 and v1.0) with Policy Violation alerts at sunset
+```json
+{
+  "deprecationAt": "2027-03-01T00:00:00Z",
+  "sunsetAt": "2027-04-01T00:00:00Z",
+  "switchOffAt": "2027-05-01T00:00:00Z",
+  "message": "The quote agent v1 is being retired.",
+  "successorName": "quote-agent-v2",
+  "protocol": "a2a",
+  "taskGraceMinutes": 1440,
+  "emitViolation": true
+}
+```
+A v0.3 `message/send` and a v1.0 `SendMessage` both get the notice in `result.metadata["ai.p4a/deprecation"]` during heads-up, and an `AGENT_SUNSET` error after `sunsetAt`. Violations start with the first tombstoned call.
+
+## LLM route, anonymous callers cut off early
+```json
+{
+  "deprecationAt": "2027-01-10T00:00:00Z",
+  "sunsetAt": "2027-02-10T00:00:00Z",
+  "switchOffAt": "2027-03-10T00:00:00Z",
+  "message": "Route gpt-legacy is retired; use the default route.",
+  "protocol": "llm",
+  "identifyYourselfAt": "2027-01-24T00:00:00Z"
+}
+```

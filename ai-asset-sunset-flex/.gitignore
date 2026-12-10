@@ -2,3 +2,5 @@ target/
 .anypoint/
 playground/config/custom-policies/*
 !playground/config/custom-policies/note.txt
+playground/registration/
+playground/config/registration.yaml
