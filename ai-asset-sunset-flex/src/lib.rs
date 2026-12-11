@@ -38,6 +38,8 @@ use crate::notice::{Proto, ReqInfo};
 use crate::phase::{CallKind, Decision, Phase, Settings};
 
 const ACK_HEADER: &str = "x-p4a-sunset-ack";
+/// Names the config fields that were invalid or normalised (never their values).
+const CONFIG_ERROR_HEADER: &str = "x-p4a-sunset-config-error";
 
 /// Carried from the request to the response filter (heads-up only).
 #[derive(Clone, Default)]
@@ -49,6 +51,9 @@ pub struct Ctx {
     /// JSON-RPC style asset (MCP/A2A): only these responses are buffered for body decoration.
     rpc: bool,
     agent_card: bool,
+    /// Fields reported by the configuration check (see CONFIG_ERROR_HEADER); set on every
+    /// response when the configuration was invalid or had to be normalised.
+    config_error: Option<String>,
 }
 
 struct Caller {
@@ -147,7 +152,7 @@ fn tombstone(
 ) -> Response {
     let n = notice::notice(s, phase, identified);
     let base = notice::deprecation_headers(s, phase, identified);
-    let reply = match proto {
+    let mut reply = match proto {
         Proto::Mcp => notice::mcp_tombstone(method, body, &n, s.mcp_tool_result, &base),
         Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson => {
             notice::a2a_tombstone(proto, body, &n, &base)
@@ -155,10 +160,31 @@ fn tombstone(
         Proto::Llm => notice::llm_tombstone(body, &n, s.llm_assistant_message, now, &base),
         Proto::Http => notice::http_tombstone(&n, &base),
     };
+    if let Some(fields) = s.config_error_header() {
+        reply
+            .headers
+            .push((CONFIG_ERROR_HEADER.to_string(), fields));
+    }
     to_response(reply)
 }
 
 async fn request_filter(
+    state: RequestState,
+    auth: Authentication,
+    s: Rc<Settings>,
+    timer: &Timer,
+    pv: &PolicyViolations,
+) -> Flow<Ctx> {
+    match request_filter_inner(state, auth, Rc::clone(&s), timer, pv).await {
+        Flow::Continue(mut c) => {
+            c.config_error = s.config_error_header();
+            Flow::Continue(c)
+        }
+        other => other,
+    }
+}
+
+async fn request_filter_inner(
     state: RequestState,
     auth: Authentication,
     s: Rc<Settings>,
@@ -256,6 +282,7 @@ async fn request_filter(
                     a2a,
                     rpc: a2a || proto == Proto::Mcp,
                     agent_card,
+                    config_error: None,
                 });
             }
             Decision::Pass => return Flow::Continue(Ctx::default()),
@@ -319,6 +346,7 @@ async fn request_filter(
         a2a,
         rpc: a2a || mcp,
         agent_card,
+        config_error: None,
     })
 }
 
@@ -352,12 +380,18 @@ fn body_is_small_json(h: &dyn HeadersHandler, cap: usize, allow_unknown_length: 
 
 async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Settings>) {
     let ctx = match data {
-        RequestData::Continue(c) if c.decorate => c,
+        RequestData::Continue(c) if c.decorate || c.config_error.is_some() => c,
         _ => return,
     };
     let phase = ctx.phase.unwrap_or(Phase::HeadsUp);
     let hs = state.into_headers_state().await;
     let h = hs.handler();
+    if let Some(fields) = &ctx.config_error {
+        h.set_header(CONFIG_ERROR_HEADER, fields);
+    }
+    if !ctx.decorate {
+        return;
+    }
     for (k, v) in notice::deprecation_headers(&s, phase, ctx.identified) {
         h.set_header(&k, &v);
     }
@@ -417,6 +451,24 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Set
     }
 }
 
+/// One structured `config_invalid` line: field + reason per issue, never the configured values.
+fn config_issue_line(issues: &[phase::ConfigIssue], mode: &str) -> String {
+    let list: Vec<Value> = issues
+        .iter()
+        .map(|i| json!({"field": i.field, "reason": i.reason}))
+        .collect();
+    json!({"event": "config_invalid", "mode": mode, "issues": list}).to_string()
+}
+
+fn log_config_issues(issues: &[phase::ConfigIssue], mode: &str) {
+    let line = config_issue_line(issues, mode);
+    if mode == "normalised" {
+        logger::warn!("[ai-asset-sunset] {line}");
+    } else {
+        logger::error!("[ai-asset-sunset] {line}");
+    }
+}
+
 #[entrypoint]
 async fn configure(
     launcher: Launcher,
@@ -434,17 +486,28 @@ async fn configure(
             // Invalid timeline. Before sunset: fail OPEN (a typo must never take a live asset down).
             // If sunsetAt itself still parses and has passed: fail CLOSED with a minimal 410, so
             // breaking the config cannot be used to re-open a retired asset (red-team R3).
+            // Never silent: one `config_invalid` line at start-up (field + reason, no values) and
+            // `x-p4a-sunset-config-error: <fields>` on every response.
             let sunset = phase::parse_sunset_only(&config.sunset_at);
-            logger::error!(
-                "[ai-asset-sunset] invalid configuration: {}",
-                errors.join("; ")
+            let fields = phase::issue_fields(&errors);
+            log_config_issues(
+                &errors,
+                if sunset.is_some_and(|t| now_of(&timer) >= t) {
+                    "fail-closed"
+                } else {
+                    "fail-open"
+                },
             );
             let filter = on_request(move |rs: RequestState| {
                 let closed = sunset.is_some_and(|t| now_of(&timer) >= t);
+                let fields = fields.clone();
                 async move {
                     if !closed {
                         let _ = rs.into_headers_state().await;
-                        return Flow::Continue(Ctx::default());
+                        return Flow::Continue(Ctx {
+                            config_error: Some(fields),
+                            ..Ctx::default()
+                        });
                     }
                     let _hs = rs.into_headers_state().await;
                     let body = br#"{"title":"Asset sunset","status":410}"#.to_vec();
@@ -457,15 +520,28 @@ async fn configure(
                                 ),
                                 ("cache-control".to_string(), "no-store".to_string()),
                                 ("content-length".to_string(), body.len().to_string()),
+                                (CONFIG_ERROR_HEADER.to_string(), fields),
                             ])
                             .with_body(body),
                     )
+                }
+            })
+            .on_response(|rs: ResponseState, data: RequestData<Ctx>| async move {
+                // Pass-through responses carry the same header as the local 410.
+                if let RequestData::Continue(c) = data {
+                    if let Some(f) = c.config_error {
+                        let hs = rs.into_headers_state().await;
+                        hs.handler().set_header(CONFIG_ERROR_HEADER, &f);
+                    }
                 }
             });
             launcher.launch(filter).await?;
             return Ok(());
         }
     };
+    if !settings.warnings.is_empty() {
+        log_config_issues(&settings.warnings, "normalised");
+    }
 
     let s_req = Rc::clone(&settings);
     let s_res = Rc::clone(&settings);

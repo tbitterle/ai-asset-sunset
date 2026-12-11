@@ -18,16 +18,22 @@ spec:
   properties:
     deprecationAt:
       type: string
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
       description: >-
         Start of the heads-up phase. RFC 3339 with explicit offset, e.g.
         2026-12-01T00:00:00Z. Traffic still flows; deprecation signals are added.
+        An invalid date is never silent: the policy passes traffic through (fails
+        closed after a valid sunsetAt) and reports the field in the start-up log
+        (config_invalid) and the response header x-p4a-sunset-config-error.
     sunsetAt:
       type: string
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
       description: >-
         Start of the tombstone phase (RFC 3339 with offset). From here on new
         requests are answered by the policy, the upstream is not called.
     switchOffAt:
       type: string
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
       description: >-
         Planned removal of the instance (RFC 3339 with offset). Informational;
         after this date the policy keeps answering and logs a warning so the
@@ -131,6 +137,7 @@ spec:
       maximum: 20160
     identifyYourselfAt:
       type: string
+      pattern: '^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
       description: >-
         Optional (RFC 3339). From this date, requests without an identified
         client (no client_id from an upstream auth policy) get the tombstone early.
@@ -144,6 +151,7 @@ spec:
         properties:
           start:
             type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
             description: Window start, RFC 3339 with offset.
           durationMinutes:
             type: integer
@@ -165,6 +173,7 @@ spec:
             description: client_id as set by the upstream authentication policy.
           until:
             type: string
+            pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
             description: Exemption end, RFC 3339 with offset.
           reason:
             type: string

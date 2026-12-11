@@ -19,10 +19,10 @@ pub struct Exemptions0Config {
 pub struct Config {
     #[serde(alias = "annotateToolDescriptions")]
     pub annotate_tool_descriptions: Option<bool>,
-    #[serde(alias = "bufferChunkedResponses")]
-    pub buffer_chunked_responses: Option<bool>,
     #[serde(alias = "brownouts")]
     pub brownouts: Option<Vec<Brownouts0Config>>,
+    #[serde(alias = "bufferChunkedResponses")]
+    pub buffer_chunked_responses: Option<bool>,
     #[serde(alias = "cacheClampSeconds")]
     pub cache_clamp_seconds: Option<i64>,
     #[serde(alias = "contactEmail")]

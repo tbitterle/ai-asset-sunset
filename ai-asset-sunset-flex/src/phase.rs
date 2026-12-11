@@ -75,13 +75,44 @@ pub struct Settings {
     pub task_grace: Duration,
     pub emit_violation: bool,
     pub cache_clamp_seconds: i64,
+    /// Non-fatal problems: the value was replaced by the documented default or clamped.
+    pub warnings: Vec<ConfigIssue>,
 }
 
-fn parse_ts(field: &str, value: &str) -> Result<DateTime<Utc>, String> {
+/// One configuration problem: the field name and a reason. Never carries the configured value
+/// (a value may be a typo of something sensitive; logs and headers show the field only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigIssue {
+    pub field: String,
+    pub reason: String,
+}
+
+impl ConfigIssue {
+    pub fn new(field: impl Into<String>, reason: impl Into<String>) -> Self {
+        ConfigIssue {
+            field: field.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Field names for the `x-p4a-sunset-config-error` header: unique, comma separated, and made of
+/// config field names only (letters, digits, `[]._`), so it is always a safe header value.
+pub fn issue_fields(issues: &[ConfigIssue]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for i in issues {
+        if !seen.contains(&i.field.as_str()) {
+            seen.push(&i.field);
+        }
+    }
+    seen.join(",")
+}
+
+fn parse_ts(field: &str, value: &str) -> Result<DateTime<Utc>, ConfigIssue> {
     // RFC 3339 requires an explicit offset ("Z" or "+01:00"); a bare date is rejected.
     DateTime::parse_from_rfc3339(value.trim())
         .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| format!("{field}: '{value}' is not RFC 3339 with offset ({e})"))
+        .map_err(|e| ConfigIssue::new(field, format!("not RFC 3339 with offset ({e})")))
 }
 
 /// Used by the fail-closed fallback when the rest of the configuration is invalid.
@@ -103,8 +134,55 @@ pub fn clean(value: Option<&String>, max: usize) -> String {
         .to_string()
 }
 
+/// `None` or an empty string means "not set": the documented default, no warning.
+fn enum_or(
+    warnings: &mut Vec<ConfigIssue>,
+    field: &str,
+    value: Option<&str>,
+    allowed: &[&str],
+    default: &str,
+) -> String {
+    match value {
+        None | Some("") => default.to_string(),
+        Some(v) if allowed.contains(&v) => v.to_string(),
+        Some(_) => {
+            warnings.push(ConfigIssue::new(
+                field,
+                format!("not one of {}, using '{default}'", allowed.join("|")),
+            ));
+            default.to_string()
+        }
+    }
+}
+
+fn range_or(
+    warnings: &mut Vec<ConfigIssue>,
+    field: &str,
+    value: Option<i64>,
+    default: i64,
+    min: i64,
+    max: i64,
+) -> i64 {
+    match value {
+        None => default,
+        Some(v) if (min..=max).contains(&v) => v,
+        Some(v) => {
+            warnings.push(ConfigIssue::new(
+                field,
+                format!("outside {min}..{max}, clamped"),
+            ));
+            v.clamp(min, max)
+        }
+    }
+}
+
 impl Settings {
-    pub fn from_config(c: &Config) -> Result<Settings, Vec<String>> {
+    /// Value of `x-p4a-sunset-config-error` for a running configuration with warnings.
+    pub fn config_error_header(&self) -> Option<String> {
+        (!self.warnings.is_empty()).then(|| issue_fields(&self.warnings))
+    }
+
+    pub fn from_config(c: &Config) -> Result<Settings, Vec<ConfigIssue>> {
         let mut errors = Vec::new();
         let dep = parse_ts("deprecationAt", &c.deprecation_at);
         let sun = parse_ts("sunsetAt", &c.sunset_at);
@@ -121,10 +199,13 @@ impl Settings {
             }
         };
         if dep >= sun {
-            errors.push("deprecationAt must be before sunsetAt".into());
+            errors.push(ConfigIssue::new("deprecationAt", "must be before sunsetAt"));
         }
         if sun > off {
-            errors.push("sunsetAt must not be after switchOffAt".into());
+            errors.push(ConfigIssue::new(
+                "sunsetAt",
+                "must not be after switchOffAt",
+            ));
         }
 
         let identify_at = match c.identify_yourself_at.as_deref().map(str::trim) {
@@ -138,14 +219,24 @@ impl Settings {
             },
         };
 
+        let mut warnings = Vec::new();
         let mut brownouts = Vec::new();
         for (i, b) in c.brownouts.iter().flatten().enumerate() {
             match parse_ts(&format!("brownouts[{i}].start"), &b.start) {
                 Ok(start) => {
                     let mins = b.duration_minutes.clamp(1, 1440);
+                    if mins != b.duration_minutes {
+                        warnings.push(ConfigIssue::new(
+                            format!("brownouts[{i}].durationMinutes"),
+                            "outside 1..1440, clamped",
+                        ));
+                    }
                     let end = start + Duration::minutes(mins);
                     if start < dep || end > sun {
-                        errors.push(format!("brownouts[{i}] must lie inside the heads-up phase"));
+                        errors.push(ConfigIssue::new(
+                            format!("brownouts[{i}].start"),
+                            "window must lie inside the heads-up phase",
+                        ));
                     }
                     brownouts.push((start, end));
                 }
@@ -157,7 +248,10 @@ impl Settings {
         for (i, x) in c.exemptions.iter().flatten().enumerate() {
             let id = x.client_id.trim();
             if id.is_empty() {
-                errors.push(format!("exemptions[{i}].clientId must not be empty"));
+                errors.push(ConfigIssue::new(
+                    format!("exemptions[{i}].clientId"),
+                    "must not be empty",
+                ));
                 continue;
             }
             match parse_ts(&format!("exemptions[{i}].until"), &x.until) {
@@ -176,6 +270,15 @@ impl Settings {
         }
 
         let message = {
+            if c.message
+                .as_ref()
+                .is_some_and(|m| m.chars().count() > MAX_MESSAGE)
+            {
+                warnings.push(ConfigIssue::new(
+                    "message",
+                    "longer than 500 characters, cut",
+                ));
+            }
             let m = clean(c.message.as_ref(), MAX_MESSAGE);
             if m.is_empty() {
                 "This service is deprecated and will be retired.".to_string()
@@ -183,6 +286,62 @@ impl Settings {
                 m
             }
         };
+
+        // Enums and ranges: the API Manager form enforces them, but the policy can also be
+        // configured through the API or a bulk apply. Never silent: the documented default is
+        // used and the field is reported (log line + response header).
+        let protocol = enum_or(
+            &mut warnings,
+            "protocol",
+            c.protocol.as_deref(),
+            &["auto", "mcp", "a2a", "llm", "http"],
+            "auto",
+        );
+        let mcp_style = enum_or(
+            &mut warnings,
+            "mcpTombstoneStyle",
+            c.mcp_tombstone_style.as_deref(),
+            &["toolResult", "jsonRpcError"],
+            "toolResult",
+        );
+        let llm_style = enum_or(
+            &mut warnings,
+            "llmTombstoneStyle",
+            c.llm_tombstone_style.as_deref(),
+            &["error", "assistantMessage"],
+            "error",
+        );
+        let disclosure = enum_or(
+            &mut warnings,
+            "disclosure",
+            c.disclosure.as_deref(),
+            &["minimal", "standard", "full"],
+            "standard",
+        );
+        let max_body = range_or(
+            &mut warnings,
+            "maxBodyRewriteBytes",
+            c.max_body_rewrite_bytes,
+            262_144,
+            1024,
+            1_048_576,
+        );
+        let grace = range_or(
+            &mut warnings,
+            "taskGraceMinutes",
+            c.task_grace_minutes,
+            1440,
+            0,
+            20_160,
+        );
+        let clamp = range_or(
+            &mut warnings,
+            "cacheClampSeconds",
+            c.cache_clamp_seconds,
+            3600,
+            0,
+            i64::MAX,
+        );
 
         Ok(Settings {
             deprecation_at: dep,
@@ -197,24 +356,22 @@ impl Settings {
             docs_url: clean(c.docs_url.as_ref(), MAX_FIELD),
             contact_name: clean(c.contact_name.as_ref(), MAX_FIELD),
             contact_email: clean(c.contact_email.as_ref(), MAX_FIELD),
-            protocol: c.protocol.clone().unwrap_or_else(|| "auto".into()),
-            mcp_tool_result: c.mcp_tombstone_style.as_deref() != Some("jsonRpcError"),
-            llm_assistant_message: c.llm_tombstone_style.as_deref() == Some("assistantMessage"),
-            disclosure: match c.disclosure.as_deref() {
-                Some("minimal") => Disclosure::Minimal,
-                Some("full") => Disclosure::Full,
+            protocol,
+            mcp_tool_result: mcp_style != "jsonRpcError",
+            llm_assistant_message: llm_style == "assistantMessage",
+            disclosure: match disclosure.as_str() {
+                "minimal" => Disclosure::Minimal,
+                "full" => Disclosure::Full,
                 _ => Disclosure::Standard,
             },
             inject_body_metadata: c.inject_body_metadata.unwrap_or(true),
             buffer_chunked_responses: c.buffer_chunked_responses.unwrap_or(true),
             annotate_tool_descriptions: c.annotate_tool_descriptions.unwrap_or(false),
-            max_body_rewrite_bytes: c
-                .max_body_rewrite_bytes
-                .unwrap_or(262_144)
-                .clamp(1024, 1_048_576) as usize,
-            task_grace: Duration::minutes(c.task_grace_minutes.unwrap_or(1440).clamp(0, 20_160)),
+            max_body_rewrite_bytes: max_body as usize,
+            task_grace: Duration::minutes(grace),
             emit_violation: c.emit_violation.unwrap_or(false),
-            cache_clamp_seconds: c.cache_clamp_seconds.unwrap_or(3600).max(0),
+            cache_clamp_seconds: clamp,
+            warnings,
         })
     }
 
@@ -392,7 +549,9 @@ mod tests {
         let mut c = cfg();
         c.sunset_at = "2026-11-01T00:00:00Z".into();
         let errs = Settings::from_config(&c).unwrap_err();
-        assert!(errs.iter().any(|e| e.contains("before sunsetAt")));
+        assert!(errs
+            .iter()
+            .any(|e| e.field == "deprecationAt" && e.reason.contains("before sunsetAt")));
     }
 
     #[test]

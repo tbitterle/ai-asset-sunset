@@ -20,7 +20,7 @@ For per-owner e-mails, build the scheduled notifier described in the project doc
 Only by not going through the gateway. Close direct upstream access at sunset (private network, key rotation). Raw `client_id` headers never grant an exemption.
 
 **What if I break the config?**
-Before `sunsetAt` the policy passes traffic through and logs an error. After `sunsetAt` it returns a minimal 410, so a broken config cannot re-open a retired asset.
+Before `sunsetAt` the policy passes traffic through, logs one `config_invalid` line and adds `x-p4a-sunset-config-error: <field>` to every response, so a typo is visible instead of silent. After `sunsetAt` it returns a minimal 410 (with the same header), so a broken config cannot re-open a retired asset.
 
 **Will it flood my Policy Violation alerts?**
 No. `emitViolation` is off by default, and when on it fires only for calls the policy answers locally (tombstone, brownout, identify-yourself), never for forwarded heads-up calls. See *Violation volume* in the Configuration tab.
@@ -39,6 +39,9 @@ Omni Gateway **1.12.1 or later**: that is the minimum runtime version the implem
 
 **Does it call any external service or need credentials?**
 No. There is no token, no outbound call and no data store.
+
+**Why don't I see every log line in Log Search?**
+Log Search is a convenient view. On config reloads, forwarding on managed GW stopped twice in our tests and resumed after Apply changes. For audit, use Telemetry Exporter / SIEM; Policy Violations in Monitoring stayed reliable.
 
 **Streaming LLM responses?**
 In heads-up they get headers only; streams are never buffered. In tombstone the stream is never started.

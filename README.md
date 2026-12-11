@@ -35,16 +35,17 @@ docs/                         the 4 catalog tabs: overview, configuration, examp
 ## Build and test
 ```sh
 cd ai-asset-sunset-definition && make build          # needs anypoint-cli-v4 PDK plugin
-cd ../ai-asset-sunset-flex && cargo test             # 53 unit + pdk-unit tests
+cd ../ai-asset-sunset-flex && cargo test             # 64 unit + pdk-unit tests
 make build-asset-files && make build && make run      # local Flex 1.12.1 in Docker
 ```
 See `../test-plan.md` for the full local and online test plan, and `../red-team-10-attacks.md` for the threat model.
 
 ## Validation status (2026-12-10)
-- `cargo test`: 53/53 (unit + pdk-unit), including the P4A review fixes (GitHub issues #1–#3), chunked-response decoration (1.0.1) and mutation checks.
+- `cargo test`: 64/64 (unit + pdk-unit), including the P4A review fixes (GitHub issues #1–#3), chunked-response decoration (1.0.1) and mutation checks.
 - Integration tests against A2D mocks (MCP, A2A v0.3 + v1.0, LLM) on managed Omni Gateway and in Local Mode: see `test-report-2026-12-10-a2d.md` in the project folder.
 
 ## Changes
+- **1.0.3** (2026-12-11): loud configuration errors. An invalid date (trailing comma, no offset, wrong order) or an out-of-range / out-of-enum value is now reported: one `config_invalid` start-up log line (field + reason, never the value) and `x-p4a-sunset-config-error: <fields>` on every response. Behaviour is unchanged (pass through before sunset, 410 after). The date fields carry a `pattern` so the API Manager form rejects malformed dates while typing. Docs: tombstone shapes (Examples), shared Log Search FAQ note.
 - **1.0.2** (2026-12-11): code style only, no behaviour change. `cargo fmt` applied, `cargo clippy --all-targets` clean (GitHub issue #6).
 - **1.0.1** (2026-12-10): heads-up body notice also on chunked MCP / A2A JSON responses (new `bufferChunkedResponses`, default true); chunked bodies over `maxBodyRewriteBytes` pass unchanged.
 - **1.0.0** (2026-12-10): P4A review fixes #1–#5.

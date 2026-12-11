@@ -786,4 +786,176 @@ mod tests {
         assert_eq!(r.body(), llm.as_bytes());
         assert!(r.header("deprecation").is_some());
     }
+
+    // ---- 1.0.3: loud configuration errors (S1 / X4) ----
+
+    const CFG_ERR: &str = "x-p4a-sunset-config-error";
+
+    fn get_with(config: String) -> (UnitHttpResponse, Rc<TraceBackend<UnitHttpResponse>>) {
+        let backend = upstream_json(r#"{"ok":true}"#);
+        let mut t = UnitTestBuilder::default()
+            .with_config(config)
+            .with_backend(Rc::clone(&backend))
+            .with_entrypoint(crate::configure);
+        let r = t.request(UnitHttpRequest::get().with_path("/orders"));
+        (r, backend)
+    }
+
+    // t37 - the walkthrough case: trailing comma on a date. Pass through, header names the field.
+    #[test]
+    fn t37_trailing_comma_date_passes_through_with_header() {
+        let (r, be) = get_with(cfg(PAST, "1990-01-01T00:00:00Z,", FUTURE2, json!({})));
+        assert_eq!(r.status_code(), 200);
+        assert_eq!(r.header(CFG_ERR), Some("sunsetAt"));
+        assert!(
+            r.header("deprecation").is_none(),
+            "no half-working heads-up"
+        );
+        assert!(be.next().is_some());
+    }
+
+    // t38 - date without offset
+    #[test]
+    fn t38_date_without_offset_reported() {
+        let (r, _) = get_with(cfg(PAST, FUTURE, "1991-01-01T00:00:00", json!({})));
+        assert_eq!(r.status_code(), 200);
+        assert_eq!(r.header(CFG_ERR), Some("switchOffAt"));
+    }
+
+    // t39 - wrong order
+    #[test]
+    fn t39_wrong_order_reported() {
+        let (r, _) = get_with(cfg(FUTURE2, FUTURE, FUTURE2, json!({})));
+        assert_eq!(r.status_code(), 200);
+        assert_eq!(r.header(CFG_ERR), Some("deprecationAt"));
+        let (r, _) = get_with(cfg(PAST, FUTURE2, FUTURE, json!({})));
+        assert_eq!(r.header(CFG_ERR), Some("sunsetAt"));
+    }
+
+    // t40 - invalid config after sunset still fails closed, and says why
+    #[test]
+    fn t40_fail_closed_410_carries_header() {
+        let (r, be) = get_with(cfg("not-a-date", PAST2, FUTURE, json!({})));
+        assert_eq!(r.status_code(), 410);
+        assert_eq!(r.header(CFG_ERR), Some("deprecationAt"));
+        assert!(be.next().is_none());
+    }
+
+    // t41 - a valid configuration never carries the header (all phases)
+    #[test]
+    fn t41_valid_config_has_no_header() {
+        for c in [
+            cfg(FUTURE, FUTURE2, "1992-01-01T00:00:00Z", json!({})),
+            heads_up(),
+            tombstone(),
+        ] {
+            let (r, _) = get_with(c);
+            assert!(r.header(CFG_ERR).is_none());
+        }
+        // empty optional strings and absent enums are the documented defaults, not errors
+        let (r, _) = get_with(heads_up_with(
+            json!({"protocol": "", "identifyYourselfAt": ""}),
+        ));
+        assert!(r.header(CFG_ERR).is_none());
+    }
+
+    fn heads_up_with(extra: Value) -> String {
+        cfg(PAST, FUTURE, FUTURE2, extra)
+    }
+
+    // t42 - out-of-enum / out-of-range values: documented default is used, field is reported
+    #[test]
+    fn t42_enum_and_range_values_reported_and_normalised() {
+        let (r, be) = get_with(heads_up_with(json!({
+            "protocol": "bogus", "disclosure": "everything", "maxBodyRewriteBytes": 5,
+            "taskGraceMinutes": -3, "cacheClampSeconds": -1,
+            "mcpTombstoneStyle": "x", "llmTombstoneStyle": "y"
+        })));
+        assert_eq!(r.status_code(), 200);
+        let h = r.header(CFG_ERR).expect("header");
+        for f in [
+            "protocol",
+            "disclosure",
+            "maxBodyRewriteBytes",
+            "taskGraceMinutes",
+            "cacheClampSeconds",
+            "mcpTombstoneStyle",
+            "llmTombstoneStyle",
+        ] {
+            assert!(h.split(',').any(|x| x == f), "{f} missing in {h}");
+        }
+        // still a working heads-up
+        assert!(r.header("deprecation").is_some());
+        assert!(be.next().is_some());
+    }
+
+    // t43 - tombstone answers also carry the header when the config was normalised
+    #[test]
+    fn t43_tombstone_carries_header_when_normalised() {
+        let (r, be) = get_with(cfg(
+            PAST,
+            PAST2,
+            FUTURE,
+            json!({"disclosure": "everything"}),
+        ));
+        assert_eq!(r.status_code(), 410);
+        assert_eq!(r.header(CFG_ERR), Some("disclosure"));
+        assert!(be.next().is_none());
+    }
+
+    // t44 - the configured value never reaches the log line or the header
+    #[test]
+    fn t44_value_never_leaks() {
+        let secret = "SECRET-TYPO-123";
+        let c: crate::generated::config::Config =
+            serde_json::from_str(&cfg(secret, FUTURE, FUTURE2, json!({}))).unwrap();
+        let errs = crate::phase::Settings::from_config(&c).unwrap_err();
+        let line = crate::config_issue_line(&errs, "fail-open");
+        assert!(!line.contains(secret), "{line}");
+        assert!(line.contains("config_invalid") && line.contains("deprecationAt"));
+        let (r, _) = get_with(cfg(secret, FUTURE, FUTURE2, json!({})));
+        assert!(!r.header(CFG_ERR).unwrap().contains(secret));
+        // also for warnings (an out-of-enum value)
+        let c: crate::generated::config::Config =
+            serde_json::from_str(&heads_up_with(json!({"protocol": secret}))).unwrap();
+        let s = crate::phase::Settings::from_config(&c).unwrap();
+        assert!(!crate::config_issue_line(&s.warnings, "normalised").contains(secret));
+        assert_eq!(s.protocol, "auto");
+    }
+
+    // t45 - issue_fields de-duplicates and keeps order
+    #[test]
+    fn t45_issue_fields_unique() {
+        use crate::phase::{issue_fields, ConfigIssue};
+        let v = vec![
+            ConfigIssue::new("a", "x"),
+            ConfigIssue::new("b", "y"),
+            ConfigIssue::new("a", "z"),
+        ];
+        assert_eq!(issue_fields(&v), "a,b");
+    }
+
+    // t46 - brownout duration outside 1..1440 is reported, not silent
+    #[test]
+    fn t46_brownout_duration_clamp_reported() {
+        let c: crate::generated::config::Config = serde_json::from_str(&heads_up_with(json!({
+            "brownouts": [{"start": "1980-01-01T00:00:00Z", "durationMinutes": 99999}]
+        })))
+        .unwrap();
+        let s = crate::phase::Settings::from_config(&c).unwrap();
+        assert!(s
+            .warnings
+            .iter()
+            .any(|w| w.field == "brownouts[0].durationMinutes"));
+    }
+
+    // t47 - an overlong message is cut and reported
+    #[test]
+    fn t47_long_message_reported() {
+        let c: crate::generated::config::Config =
+            serde_json::from_str(&heads_up_with(json!({"message": "m".repeat(600)}))).unwrap();
+        let s = crate::phase::Settings::from_config(&c).unwrap();
+        assert_eq!(s.message.chars().count(), 500);
+        assert!(s.warnings.iter().any(|w| w.field == "message"));
+    }
 }

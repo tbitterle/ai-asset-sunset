@@ -27,6 +27,17 @@
   "_meta":{"ai.p4a/deprecation":{"status":"sunset","phase":"tombstone","sunsetAt":"2027-01-15T00:00:00+00:00"}}}}
 ```
 
+## What an MCP client sees in tombstone (`tools/list`)
+The retired server answers `tools/list` with one stand-in tool, so a client that lists tools still learns why. There is no JSON-RPC protocol error here on purpose: most MCP clients treat a protocol error as a broken server and retry, while a normal result with the notice is shown to the model.
+```json
+{"jsonrpc":"2.0","id":7,"result":{
+  "tools":[{"name":"get_deprecation_info","description":"[DEPRECATED SERVICE] The orders MCP server v1 is being retired. Sunset: 2027-01-15T00:00:00+00:00. Use the replacement 'orders-mcp-v2'.","inputSchema":{"type":"object","properties":{}}}],
+  "_meta":{"ai.p4a/deprecation":{"status":"sunset","phase":"tombstone","sunsetAt":"2027-01-15T00:00:00+00:00"}}}}
+```
+
+## What an MCP client sees in tombstone (`tools/call`)
+A tool call returns `isError: true` plus the same notice as `structuredContent`, so the model can read it and tell the user (shape above, with `structuredContent` added). Calling `get_deprecation_info` itself returns the notice with `isError: false`. With `mcpTombstoneStyle: jsonRpcError` the answer is a JSON-RPC error with code -31001 instead.
+
 ## Heads-up response headers
 ```
 deprecation: @1796083200
@@ -61,3 +72,6 @@ A v0.3 `message/send` and a v1.0 `SendMessage` both get the notice in `result.me
   "identifyYourselfAt": "2027-01-24T00:00:00Z"
 }
 ```
+
+## A broken date, as the caller sees it
+With `sunsetAt: "2027-01-01T00:00:00Z,"` (trailing comma) before the real sunset, traffic still flows and the response carries `x-p4a-sunset-config-error: sunsetAt`; the gateway log has one `config_invalid` line with `"mode":"fail-open"`.

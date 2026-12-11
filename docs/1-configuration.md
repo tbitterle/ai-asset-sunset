@@ -42,6 +42,15 @@ With `emitViolation: true`, expect at most **one violation per locally answered 
 
 ## Failure behaviour
 
-- Invalid timeline before `sunsetAt`: pass-through, error logged.
+- Invalid timeline before `sunsetAt`: pass-through, never silent (see below).
 - Invalid timeline after `sunsetAt` (if `sunsetAt` still parses): minimal 410 without reading the body.
+- Out-of-enum or out-of-range values (`protocol`, `disclosure`, tombstone styles, `maxBodyRewriteBytes`, `taskGraceMinutes`, `cacheClampSeconds`, brownout `durationMinutes`, an overlong `message`): the documented default or the nearest limit is used, and the field is reported.
+
+## Loud configuration errors
+
+Every configuration problem is reported two ways, naming the **field** and never its value:
+- one `config_invalid` log line at start-up (`mode`: `fail-open`, `fail-closed` or `normalised`, plus `field` and `reason` per issue);
+- the response header `x-p4a-sunset-config-error: <field>[,<field>…]` on every response, including the 410 of a fail-closed policy.
+
+A valid configuration never carries the header. The three dates are checked as RFC 3339 with offset (for example `2027-01-01T00:00:00Z`, no trailing characters), `deprecationAt` < `sunsetAt` ≤ `switchOffAt`, and brownouts inside the heads-up phase. The API Manager form rejects malformed dates while you type (pattern) and enforces enums, ranges and the dropdowns; it does not check the date order, so the policy does.
 - The policy has no external dependency, so there is nothing else to fail.
