@@ -7,10 +7,13 @@
 //! the UNIX epoch (1970-01-01T00:00:00Z). Test dates therefore bracket 1970: PAST = 1969,
 //! FUTURE = 1990. Use `tester.sleep(..)` to advance across a boundary.
 
+#[allow(clippy::module_inception)] // file module + inner test module, kept for the pdk-unit layout
 mod tests {
     use std::rc::Rc;
 
-    use pdk_unit::{TraceBackend, UnitHttpMessage, UnitHttpRequest, UnitHttpResponse, UnitTestBuilder};
+    use pdk_unit::{
+        TraceBackend, UnitHttpMessage, UnitHttpRequest, UnitHttpResponse, UnitTestBuilder,
+    };
     use serde_json::{json, Value};
 
     const PAST: &str = "1969-01-01T00:00:00Z";
@@ -33,14 +36,18 @@ mod tests {
         c.to_string()
     }
 
-    fn heads_up() -> String { cfg(PAST, FUTURE, FUTURE2, json!({})) }
-    fn tombstone() -> String { cfg(PAST, PAST2, FUTURE, json!({})) }
+    fn heads_up() -> String {
+        cfg(PAST, FUTURE, FUTURE2, json!({}))
+    }
+    fn tombstone() -> String {
+        cfg(PAST, PAST2, FUTURE, json!({}))
+    }
 
     fn upstream_json(body: &str) -> Rc<TraceBackend<UnitHttpResponse>> {
         Rc::new(TraceBackend::new(
             UnitHttpResponse::new(200)
                 .with_header("content-type", "application/json")
-                .with_header("content-length", &body.len().to_string())
+                .with_header("content-length", body.len().to_string())
                 .with_body(body.to_string()),
         ))
     }
@@ -50,7 +57,10 @@ mod tests {
             .with_path("/mcp")
             .with_header("content-type", "application/json")
             .with_header("mcp-protocol-version", "2025-06-18")
-            .with_body(json!({"jsonrpc":"2.0","id":42,"method":method,"params":{"name":"get_order"}}).to_string())
+            .with_body(
+                json!({"jsonrpc":"2.0","id":42,"method":method,"params":{"name":"get_order"}})
+                    .to_string(),
+            )
     }
 
     fn body_json(r: &UnitHttpResponse) -> Value {
@@ -87,7 +97,10 @@ mod tests {
         assert_eq!(r.header("x-p4a-sunset-phase").unwrap(), "heads-up");
         let upstream_req = backend.next().expect("upstream must be called");
         // Issue #1: forwarded heads-up calls never raise a Policy Violation (default false).
-        assert!(upstream_req.violation().is_none(), "heads-up must not raise a violation by default");
+        assert!(
+            upstream_req.violation().is_none(),
+            "heads-up must not raise a violation by default"
+        );
     }
 
     // T03 — heads-up injects _meta into a buffered MCP JSON response
@@ -100,8 +113,14 @@ mod tests {
             .with_entrypoint(crate::configure);
         let r = t.request(mcp("tools/call"));
         let v = body_json(&r);
-        assert_eq!(v["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
-        assert_eq!(v["result"]["content"][0]["text"], "ok", "original result untouched");
+        assert_eq!(
+            v["result"]["_meta"]["ai.p4a/deprecation"]["status"],
+            "deprecated"
+        );
+        assert_eq!(
+            v["result"]["content"][0]["text"], "ok",
+            "original result untouched"
+        );
     }
 
     // T04 — SSE responses are never buffered or rewritten (headers only)
@@ -111,10 +130,16 @@ mod tests {
         let mut t = UnitTestBuilder::default()
             .with_config(heads_up())
             .with_backend(Rc::new(TraceBackend::new(
-                UnitHttpResponse::new(200).with_header("content-type", "text/event-stream").with_body(sse),
+                UnitHttpResponse::new(200)
+                    .with_header("content-type", "text/event-stream")
+                    .with_body(sse),
             )))
             .with_entrypoint(crate::configure);
-        let r = t.request(UnitHttpRequest::post().with_path("/v1/chat/completions").with_body(r#"{"stream":true}"#));
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/v1/chat/completions")
+                .with_body(r#"{"stream":true}"#),
+        );
         assert_eq!(r.body(), sse.as_bytes());
         assert!(r.header("sunset").is_some());
     }
@@ -133,13 +158,18 @@ mod tests {
         assert_eq!(v["id"], 42);
         assert_eq!(v["result"]["isError"], true);
         assert_eq!(r.header("cache-control").unwrap(), "no-store");
-        assert!(backend.next().is_none(), "upstream must NOT be called in tombstone");
+        assert!(
+            backend.next().is_none(),
+            "upstream must NOT be called in tombstone"
+        );
     }
 
     // T06 — tombstone: MCP tools/list exposes only get_deprecation_info
     #[test]
     fn t06_tombstone_mcp_tools_list() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
         let v = body_json(&t.request(mcp("tools/list")));
         assert_eq!(v["result"]["tools"][0]["name"], "get_deprecation_info");
     }
@@ -147,9 +177,13 @@ mod tests {
     // T07 — tombstone: MCP notification gets 202 with empty body
     #[test]
     fn t07_tombstone_mcp_notification() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
         let r = t.request(
-            UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("content-type", "application/json")
                 .with_header("mcp-protocol-version", "2025-06-18")
                 .with_body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
         );
@@ -160,9 +194,13 @@ mod tests {
     // T08 — tombstone: A2A v1 JSON-RPC error with ErrorInfo AGENT_SUNSET
     #[test]
     fn t08_tombstone_a2a_v1() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
         let r = t.request(
-            UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "application/json")
                 .with_header("a2a-version", "1.0")
                 .with_body(r#"{"jsonrpc":"2.0","id":"r1","method":"SendMessage","params":{}}"#),
         );
@@ -174,9 +212,13 @@ mod tests {
     // T09 — tombstone: LLM route returns 410 OpenAI-compatible error
     #[test]
     fn t09_tombstone_llm() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
         let r = t.request(
-            UnitHttpRequest::post().with_path("/v1/chat/completions").with_header("content-type", "application/json")
+            UnitHttpRequest::post()
+                .with_path("/v1/chat/completions")
+                .with_header("content-type", "application/json")
                 .with_body(r#"{"model":"gpt-x","messages":[]}"#),
         );
         assert_eq!(r.status_code(), 410);
@@ -187,11 +229,23 @@ mod tests {
     #[test]
     fn t10_tombstone_rest_problem_json() {
         let mut t = UnitTestBuilder::default()
-            .with_config(cfg(PAST, PAST2, FUTURE, json!({"contactEmail": "ai-platform@example.com"}))).with_entrypoint(crate::configure);
+            .with_config(cfg(
+                PAST,
+                PAST2,
+                FUTURE,
+                json!({"contactEmail": "ai-platform@example.com"}),
+            ))
+            .with_entrypoint(crate::configure);
         let r = t.request(UnitHttpRequest::get().with_path("/orders/1"));
         assert_eq!(r.status_code(), 410);
-        assert_eq!(r.header("content-type").unwrap(), "application/problem+json");
-        assert!(body_json(&r).get("contact").is_none(), "anonymous caller must not see contact");
+        assert_eq!(
+            r.header("content-type").unwrap(),
+            "application/problem+json"
+        );
+        assert!(
+            body_json(&r).get("contact").is_none(),
+            "anonymous caller must not see contact"
+        );
     }
 
     // T11 — invalid timeline before sunset: fail open
@@ -202,7 +256,11 @@ mod tests {
             .with_config(cfg("not-a-date", FUTURE, FUTURE2, json!({})))
             .with_backend(Rc::clone(&backend))
             .with_entrypoint(crate::configure);
-        assert_eq!(t.request(UnitHttpRequest::get().with_path("/")).status_code(), 200);
+        assert_eq!(
+            t.request(UnitHttpRequest::get().with_path("/"))
+                .status_code(),
+            200
+        );
         assert!(backend.next().is_some());
     }
 
@@ -214,7 +272,11 @@ mod tests {
             .with_config(cfg("not-a-date", PAST2, FUTURE, json!({})))
             .with_backend(Rc::clone(&backend))
             .with_entrypoint(crate::configure);
-        assert_eq!(t.request(UnitHttpRequest::get().with_path("/")).status_code(), 410);
+        assert_eq!(
+            t.request(UnitHttpRequest::get().with_path("/"))
+                .status_code(),
+            410
+        );
         assert!(backend.next().is_none());
     }
 
@@ -222,11 +284,24 @@ mod tests {
     #[test]
     fn t13_raw_client_id_header_is_not_identity() {
         let mut t = UnitTestBuilder::default()
-            .with_config(cfg(PAST, PAST2, FUTURE, json!({"exemptions":[{"clientId":"payroll","until":FUTURE}]})))
+            .with_config(cfg(
+                PAST,
+                PAST2,
+                FUTURE,
+                json!({"exemptions":[{"clientId":"payroll","until":FUTURE}]}),
+            ))
             .with_entrypoint(crate::configure);
-        let r = t.request(UnitHttpRequest::get().with_path("/").with_header("client_id", "payroll")
-            .with_header("x-client-id", "payroll"));
-        assert_eq!(r.status_code(), 410, "exemptions only via the PDK Authentication object");
+        let r = t.request(
+            UnitHttpRequest::get()
+                .with_path("/")
+                .with_header("client_id", "payroll")
+                .with_header("x-client-id", "payroll"),
+        );
+        assert_eq!(
+            r.status_code(),
+            410,
+            "exemptions only via the PDK Authentication object"
+        );
     }
 
     // T14 — local mode (no control plane) still works
@@ -236,14 +311,23 @@ mod tests {
             .local_mode()
             .with_config(tombstone())
             .with_entrypoint(crate::configure);
-        assert_eq!(t.request(UnitHttpRequest::get().with_path("/")).status_code(), 410);
+        assert_eq!(
+            t.request(UnitHttpRequest::get().with_path("/"))
+                .status_code(),
+            410
+        );
     }
 
     // T15 — CR/LF in config never reaches a header
     #[test]
     fn t15_header_injection_from_config() {
         let mut t = UnitTestBuilder::default()
-            .with_config(cfg(PAST, FUTURE, FUTURE2, json!({"message":"bye\r\nset-cookie: pwn=1"})))
+            .with_config(cfg(
+                PAST,
+                FUTURE,
+                FUTURE2,
+                json!({"message":"bye\r\nset-cookie: pwn=1"}),
+            ))
             .with_backend(upstream_json("{}"))
             .with_entrypoint(crate::configure);
         let r = t.request(UnitHttpRequest::get().with_path("/"));
@@ -255,17 +339,45 @@ mod tests {
     #[test]
     fn t20_successor_link_only_for_identified_callers() {
         use pdk::authentication::AuthenticationData;
-        let conf = cfg(PAST, FUTURE, FUTURE2, json!({"successorUrl": "https://gw.example.com/orders-v2"}));
-        let mut anon = UnitTestBuilder::default().with_config(conf.clone()).with_backend(upstream_json("{}")).with_entrypoint(crate::configure);
+        let conf = cfg(
+            PAST,
+            FUTURE,
+            FUTURE2,
+            json!({"successorUrl": "https://gw.example.com/orders-v2"}),
+        );
+        let mut anon = UnitTestBuilder::default()
+            .with_config(conf.clone())
+            .with_backend(upstream_json("{}"))
+            .with_entrypoint(crate::configure);
         let r = anon.request(UnitHttpRequest::get().with_path("/orders"));
         let link = r.header("link").unwrap_or_default();
         assert!(link.contains("rel=\"deprecation\""));
-        assert!(!link.contains("successor-version"), "anonymous caller must not see the successor link");
+        assert!(
+            !link.contains("successor-version"),
+            "anonymous caller must not see the successor link"
+        );
 
-        let mut known = UnitTestBuilder::default().with_config(conf).with_backend(upstream_json("{}")).with_entrypoint(crate::configure);
-        let auth = AuthenticationData { principal: None, client_id: Some("sales-bot".into()), client_name: Some("Sales Bot".into()), properties: Default::default() };
-        let r = known.request(UnitHttpRequest::get().with_path("/orders").with_authentication_data(auth));
-        assert!(r.header("link").unwrap_or_default().contains("successor-version"), "identified caller sees the successor link");
+        let mut known = UnitTestBuilder::default()
+            .with_config(conf)
+            .with_backend(upstream_json("{}"))
+            .with_entrypoint(crate::configure);
+        let auth = AuthenticationData {
+            principal: None,
+            client_id: Some("sales-bot".into()),
+            client_name: Some("Sales Bot".into()),
+            properties: Default::default(),
+        };
+        let r = known.request(
+            UnitHttpRequest::get()
+                .with_path("/orders")
+                .with_authentication_data(auth),
+        );
+        assert!(
+            r.header("link")
+                .unwrap_or_default()
+                .contains("successor-version"),
+            "identified caller sees the successor link"
+        );
     }
 
     // T17 — forged A2A header on a REST path does not unlock task grace (auto mode)
@@ -276,7 +388,11 @@ mod tests {
             .with_config(cfg(PAST, PAST2, FUTURE, json!({"taskGraceMinutes": 20160})))
             .with_backend(Rc::clone(&backend))
             .with_entrypoint(crate::configure);
-        let r = t.request(UnitHttpRequest::get().with_path("/v1/tasks/123").with_header("a2a-version", "1.0"));
+        let r = t.request(
+            UnitHttpRequest::get()
+                .with_path("/v1/tasks/123")
+                .with_header("a2a-version", "1.0"),
+        );
         assert_eq!(r.status_code(), 410);
         assert!(backend.next().is_none());
     }
@@ -286,7 +402,9 @@ mod tests {
     // T16 — JSON-RPC batch in tombstone answers every request id, skips notifications
     #[test]
     fn t16_tombstone_batch() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
         let r = t.request(
             UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
                 .with_header("mcp-protocol-version", "2025-06-18")
@@ -312,7 +430,11 @@ mod tests {
             .with_entrypoint(crate::configure);
         let r = t.request(UnitHttpRequest::get().with_path("/orders"));
         assert_eq!(r.status_code(), 200);
-        assert!(backend.next().expect("upstream called").violation().is_none());
+        assert!(backend
+            .next()
+            .expect("upstream called")
+            .violation()
+            .is_none());
     }
 
     // T22 (#1) default config: settings carry emit_violation = false
@@ -327,30 +449,48 @@ mod tests {
     #[test]
     fn t23_tombstone_non_json_not_buffered() {
         let backend = upstream_json("{}");
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_backend(Rc::clone(&backend))
+            .with_entrypoint(crate::configure);
         let body = r#"{"jsonrpc":"2.0","id":99,"method":"tools/call"}"#;
         let r = t.request(
-            UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/octet-stream")
-                .with_header("content-length", &body.len().to_string())
-                .with_header("mcp-protocol-version", "2025-06-18").with_body(body),
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("content-type", "application/octet-stream")
+                .with_header("content-length", body.len().to_string())
+                .with_header("mcp-protocol-version", "2025-06-18")
+                .with_body(body),
         );
         assert!(backend.next().is_none(), "upstream must NOT be called");
         let v = body_json(&r);
-        assert!(v["id"].is_null(), "body must not have been parsed for a non-JSON content-type: {v}");
+        assert!(
+            v["id"].is_null(),
+            "body must not have been parsed for a non-JSON content-type: {v}"
+        );
     }
 
     // T24 (#2) tombstone: plain REST upload answered 410 without buffering, upstream not called
     #[test]
     fn t24_tombstone_rest_upload() {
         let backend = upstream_json("{}");
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_backend(Rc::clone(&backend))
+            .with_entrypoint(crate::configure);
         let blob = "x".repeat(4096);
         let r = t.request(
-            UnitHttpRequest::post().with_path("/upload").with_header("content-type", "multipart/form-data; boundary=b")
-                .with_header("content-length", &blob.len().to_string()).with_body(blob),
+            UnitHttpRequest::post()
+                .with_path("/upload")
+                .with_header("content-type", "multipart/form-data; boundary=b")
+                .with_header("content-length", blob.len().to_string())
+                .with_body(blob),
         );
         assert_eq!(r.status_code(), 410);
-        assert_eq!(r.header("content-type").unwrap(), "application/problem+json");
+        assert_eq!(
+            r.header("content-type").unwrap(),
+            "application/problem+json"
+        );
         assert!(backend.next().is_none());
     }
 
@@ -358,14 +498,23 @@ mod tests {
     #[test]
     fn t25_tombstone_oversize_json_not_buffered() {
         let mut t = UnitTestBuilder::default()
-            .with_config(cfg(PAST, PAST2, FUTURE, json!({"maxBodyRewriteBytes": 1024})))
+            .with_config(cfg(
+                PAST,
+                PAST2,
+                FUTURE,
+                json!({"maxBodyRewriteBytes": 1024}),
+            ))
             .with_entrypoint(crate::configure);
         let pad = "y".repeat(2000);
-        let body = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"pad":pad}}).to_string();
+        let body =
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"pad":pad}}).to_string();
         let r = t.request(
-            UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
-                .with_header("content-length", &body.len().to_string())
-                .with_header("mcp-protocol-version", "2025-06-18").with_body(body),
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", body.len().to_string())
+                .with_header("mcp-protocol-version", "2025-06-18")
+                .with_body(body),
         );
         assert!(body_json(&r)["id"].is_null());
     }
@@ -374,12 +523,23 @@ mod tests {
     #[test]
     fn t26_heads_up_a2a_v03_auto_decorated() {
         let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"kind":"message","role":"agent","parts":[{"kind":"text","text":"ok"}]}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_json(up))
+            .with_entrypoint(crate::configure);
         let b = a2a_body("message/send");
-        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
         let v = body_json(&r);
-        assert_eq!(v["result"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated", "{v}");
+        assert_eq!(
+            v["result"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated",
+            "{v}"
+        );
         assert!(v["result"].get("_meta").is_none());
     }
 
@@ -387,24 +547,49 @@ mod tests {
     #[test]
     fn t27_heads_up_a2a_v10_auto_decorated() {
         let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_json(up))
+            .with_entrypoint(crate::configure);
         let b = a2a_body("SendMessage");
-        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
         let v = body_json(&r);
-        assert_eq!(v["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated", "{v}");
-        assert!(v["result"].get("metadata").is_none(), "no unknown sibling next to the v1.0 oneof");
+        assert_eq!(
+            v["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated",
+            "{v}"
+        );
+        assert!(
+            v["result"].get("metadata").is_none(),
+            "no unknown sibling next to the v1.0 oneof"
+        );
     }
 
     // T28 (#3) heads-up auto: MCP without mcp headers is detected from the body and gets _meta
     #[test]
     fn t28_heads_up_mcp_auto_body_peek() {
         let up = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_json(up))
+            .with_entrypoint(crate::configure);
         let b = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let r = t.request(UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
-        assert_eq!(body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
+        assert_eq!(
+            body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"],
+            "deprecated"
+        );
     }
 
     // T29 (#2/#3) heads-up: non-JSON POST is not peeked and its response is not rewritten
@@ -412,63 +597,118 @@ mod tests {
     fn t29_heads_up_non_json_not_peeked() {
         let up = r#"{"jsonrpc":"2.0","id":1,"result":{"x":1}}"#;
         let backend = upstream_json(up);
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(Rc::clone(&backend)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(Rc::clone(&backend))
+            .with_entrypoint(crate::configure);
         let b = r#"{"jsonrpc":"2.0","id":1,"method":"message/send"}"#;
-        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "text/plain")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "text/plain")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
         assert_eq!(r.body(), up.as_bytes(), "response untouched");
         assert!(r.header("sunset").is_some(), "headers still added");
-        assert_eq!(backend.next().expect("upstream called").body(), b.as_bytes(), "request body forwarded unchanged");
+        assert_eq!(
+            backend.next().expect("upstream called").body(),
+            b.as_bytes(),
+            "request body forwarded unchanged"
+        );
     }
 
     // T30 heads-up: JSON without content-length is never peeked (buffer-limit safety on live assets)
     #[test]
     fn t30_heads_up_unknown_length_json_not_peeked() {
         let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"kind":"message"}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
-        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json").with_body(a2a_body("message/send")));
-        assert_eq!(r.body(), up.as_bytes(), "not detected without a declared length, so not decorated");
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_json(up))
+            .with_entrypoint(crate::configure);
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "application/json")
+                .with_body(a2a_body("message/send")),
+        );
+        assert_eq!(
+            r.body(),
+            up.as_bytes(),
+            "not detected without a declared length, so not decorated"
+        );
     }
 
     // T31 tombstone: JSON without content-length is still buffered so the JSON-RPC id is echoed
     #[test]
     fn t31_tombstone_unknown_length_json_keeps_id() {
-        let mut t = UnitTestBuilder::default().with_config(tombstone()).with_entrypoint(crate::configure);
-        let r = t.request(UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
-            .with_header("mcp-protocol-version", "2025-06-18")
-            .with_body(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"a"}}"#));
+        let mut t = UnitTestBuilder::default()
+            .with_config(tombstone())
+            .with_entrypoint(crate::configure);
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/mcp")
+                .with_header("content-type", "application/json")
+                .with_header("mcp-protocol-version", "2025-06-18")
+                .with_body(
+                    r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"a"}}"#,
+                ),
+        );
         assert_eq!(body_json(&r)["id"], 77);
     }
     fn upstream_chunked(body: &str) -> Rc<TraceBackend<UnitHttpResponse>> {
         Rc::new(TraceBackend::new(
-            UnitHttpResponse::new(200).with_header("content-type", "application/json").with_body(body.to_string()),
+            UnitHttpResponse::new(200)
+                .with_header("content-type", "application/json")
+                .with_body(body.to_string()),
         ))
     }
 
     fn mcp_cl(method: &str) -> UnitHttpRequest {
         let b = json!({"jsonrpc":"2.0","id":42,"method":method,"params":{}}).to_string();
-        UnitHttpRequest::post().with_path("/mcp").with_header("content-type", "application/json")
-            .with_header("mcp-protocol-version", "2025-06-18").with_header("content-length", &b.len().to_string()).with_body(b)
+        UnitHttpRequest::post()
+            .with_path("/mcp")
+            .with_header("content-type", "application/json")
+            .with_header("mcp-protocol-version", "2025-06-18")
+            .with_header("content-length", b.len().to_string())
+            .with_body(b)
     }
 
     // T32 heads-up: chunked (no content-length) MCP JSON response is decorated (real servers answer chunked)
     #[test]
     fn t32_heads_up_chunked_mcp_response_decorated() {
         let up = r#"{"jsonrpc":"2.0","id":42,"result":{"tools":[]}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_chunked(up))
+            .with_entrypoint(crate::configure);
         let r = t.request(mcp_cl("tools/list"));
-        assert_eq!(body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+        assert_eq!(
+            body_json(&r)["result"]["_meta"]["ai.p4a/deprecation"]["status"],
+            "deprecated"
+        );
     }
 
     // T33 heads-up: chunked A2A v1.0 response decorated inside result.message
     #[test]
     fn t33_heads_up_chunked_a2a_v10_decorated() {
         let up = r#"{"jsonrpc":"2.0","id":"r7","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}"#;
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_chunked(up))
+            .with_entrypoint(crate::configure);
         let b = a2a_body("SendMessage");
-        let r = t.request(UnitHttpRequest::post().with_path("/").with_header("content-type", "application/json")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
-        assert_eq!(body_json(&r)["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"], "deprecated");
+        let r = t.request(
+            UnitHttpRequest::post()
+                .with_path("/")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
+        assert_eq!(
+            body_json(&r)["result"]["message"]["metadata"]["ai.p4a/deprecation"]["status"],
+            "deprecated"
+        );
     }
 
     // T34 heads-up: chunked body over maxBodyRewriteBytes is forwarded byte-for-byte
@@ -476,8 +716,15 @@ mod tests {
     fn t34_heads_up_chunked_over_cap_unchanged() {
         let big = "x".repeat(2000);
         let up = format!(r#"{{"jsonrpc":"2.0","id":42,"result":{{"tools":[],"pad":"{big}"}}}}"#);
-        let mut t = UnitTestBuilder::default().with_config(cfg(PAST, FUTURE, FUTURE2, json!({"maxBodyRewriteBytes": 1024})))
-            .with_backend(upstream_chunked(&up)).with_entrypoint(crate::configure);
+        let mut t = UnitTestBuilder::default()
+            .with_config(cfg(
+                PAST,
+                FUTURE,
+                FUTURE2,
+                json!({"maxBodyRewriteBytes": 1024}),
+            ))
+            .with_backend(upstream_chunked(&up))
+            .with_entrypoint(crate::configure);
         let r = t.request(mcp_cl("tools/list"));
         assert_eq!(r.body(), up.as_bytes());
         assert!(r.header("sunset").is_some(), "headers still added");
@@ -487,25 +734,55 @@ mod tests {
     #[test]
     fn t35_buffer_chunked_off() {
         let up = r#"{"jsonrpc":"2.0","id":42,"result":{"tools":[]}}"#;
-        let c = cfg(PAST, FUTURE, FUTURE2, json!({"bufferChunkedResponses": false}));
-        let mut t = UnitTestBuilder::default().with_config(c.clone()).with_backend(upstream_chunked(up)).with_entrypoint(crate::configure);
+        let c = cfg(
+            PAST,
+            FUTURE,
+            FUTURE2,
+            json!({"bufferChunkedResponses": false}),
+        );
+        let mut t = UnitTestBuilder::default()
+            .with_config(c.clone())
+            .with_backend(upstream_chunked(up))
+            .with_entrypoint(crate::configure);
         assert_eq!(t.request(mcp_cl("tools/list")).body(), up.as_bytes());
-        let mut t2 = UnitTestBuilder::default().with_config(c).with_backend(upstream_json(up)).with_entrypoint(crate::configure);
-        assert_eq!(body_json(&t2.request(mcp_cl("tools/list")))["result"]["_meta"]["ai.p4a/deprecation"]["status"], "deprecated");
+        let mut t2 = UnitTestBuilder::default()
+            .with_config(c)
+            .with_backend(upstream_json(up))
+            .with_entrypoint(crate::configure);
+        assert_eq!(
+            body_json(&t2.request(mcp_cl("tools/list")))["result"]["_meta"]["ai.p4a/deprecation"]
+                ["status"],
+            "deprecated"
+        );
     }
 
     // T36 heads-up: chunked SSE and chunked LLM JSON are never buffered
     #[test]
     fn t36_chunked_sse_and_llm_untouched() {
         let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}\n\n";
-        let be = Rc::new(TraceBackend::new(UnitHttpResponse::new(200).with_header("content-type", "text/event-stream").with_body(sse.to_string())));
-        let mut t = UnitTestBuilder::default().with_config(heads_up()).with_backend(be).with_entrypoint(crate::configure);
+        let be = Rc::new(TraceBackend::new(
+            UnitHttpResponse::new(200)
+                .with_header("content-type", "text/event-stream")
+                .with_body(sse.to_string()),
+        ));
+        let mut t = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(be)
+            .with_entrypoint(crate::configure);
         assert_eq!(t.request(mcp_cl("tools/call")).body(), sse.as_bytes());
         let llm = r#"{"id":"c1","object":"chat.completion","choices":[]}"#;
-        let mut t2 = UnitTestBuilder::default().with_config(heads_up()).with_backend(upstream_chunked(llm)).with_entrypoint(crate::configure);
+        let mut t2 = UnitTestBuilder::default()
+            .with_config(heads_up())
+            .with_backend(upstream_chunked(llm))
+            .with_entrypoint(crate::configure);
         let b = r#"{"model":"m","messages":[]}"#;
-        let r = t2.request(UnitHttpRequest::post().with_path("/v1/chat/completions").with_header("content-type", "application/json")
-            .with_header("content-length", &b.len().to_string()).with_body(b));
+        let r = t2.request(
+            UnitHttpRequest::post()
+                .with_path("/v1/chat/completions")
+                .with_header("content-type", "application/json")
+                .with_header("content-length", b.len().to_string())
+                .with_body(b),
+        );
         assert_eq!(r.body(), llm.as_bytes());
         assert!(r.header("deprecation").is_some());
     }

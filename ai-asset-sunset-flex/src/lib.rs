@@ -69,9 +69,17 @@ fn caller(auth: &Authentication) -> Caller {
             };
             // A principal without a client_id (e.g. a JWT without client claim) identifies the
             // caller for logging, but exemptions only ever match on client_id.
-            Caller { client_id: a.client_id, client_name: a.client_name.or(a.principal), source }
+            Caller {
+                client_id: a.client_id,
+                client_name: a.client_name.or(a.principal),
+                source,
+            }
         }
-        None => Caller { client_id: None, client_name: None, source: "none" },
+        None => Caller {
+            client_id: None,
+            client_name: None,
+            source: "none",
+        },
     }
 }
 
@@ -80,7 +88,15 @@ fn now_of(timer: &Timer) -> DateTime<Utc> {
 }
 
 /// One structured evidence line per governed call. No bodies, no tokens.
-fn evidence(s: &Settings, phase: Phase, outcome: &str, c: &Caller, method: &str, ack: Option<String>, extra: Option<&str>) {
+fn evidence(
+    s: &Settings,
+    phase: Phase,
+    outcome: &str,
+    c: &Caller,
+    method: &str,
+    ack: Option<String>,
+    extra: Option<&str>,
+) {
     let line = json!({
         "phase": phase.as_str(),
         "outcome": outcome,
@@ -93,7 +109,9 @@ fn evidence(s: &Settings, phase: Phase, outcome: &str, c: &Caller, method: &str,
         "sunsetAt": s.sunset_at.to_rfc3339(),
     });
     if phase == Phase::PastSwitchOff {
-        logger::warn!("[ai-asset-sunset] {line} -- switchOffAt has passed: remove this API instance");
+        logger::warn!(
+            "[ai-asset-sunset] {line} -- switchOffAt has passed: remove this API instance"
+        );
     } else {
         logger::info!("[ai-asset-sunset] {line}");
     }
@@ -106,21 +124,34 @@ fn violation(s: &Settings, pv: &PolicyViolations, c: &Caller) {
         return;
     }
     match (&c.client_id, &c.client_name) {
-        (Some(id), name) => pv.generate_policy_violation_for_client_app(name.clone().unwrap_or_default(), id.clone()),
+        (Some(id), name) => pv
+            .generate_policy_violation_for_client_app(name.clone().unwrap_or_default(), id.clone()),
         _ => pv.generate_policy_violation(),
     }
 }
 
 fn to_response(r: notice::Reply) -> Response {
-    Response::new(r.status).with_headers(r.headers).with_body(r.body)
+    Response::new(r.status)
+        .with_headers(r.headers)
+        .with_body(r.body)
 }
 
-fn tombstone(s: &Settings, proto: Proto, phase: Phase, method: &str, body: Option<&Value>, identified: bool, now: DateTime<Utc>) -> Response {
+fn tombstone(
+    s: &Settings,
+    proto: Proto,
+    phase: Phase,
+    method: &str,
+    body: Option<&Value>,
+    identified: bool,
+    now: DateTime<Utc>,
+) -> Response {
     let n = notice::notice(s, phase, identified);
     let base = notice::deprecation_headers(s, phase, identified);
     let reply = match proto {
         Proto::Mcp => notice::mcp_tombstone(method, body, &n, s.mcp_tool_result, &base),
-        Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson => notice::a2a_tombstone(proto, body, &n, &base),
+        Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson => {
+            notice::a2a_tombstone(proto, body, &n, &base)
+        }
         Proto::Llm => notice::llm_tombstone(body, &n, s.llm_assistant_message, now, &base),
         Proto::Http => notice::http_tombstone(&n, &base),
     };
@@ -171,7 +202,13 @@ async fn request_filter(
         } else {
             (None, None)
         };
-        let info = ReqInfo { method: &method, path: &path, a2a_version: a2a_version.as_deref(), mcp_header, body: body.as_ref() };
+        let info = ReqInfo {
+            method: &method,
+            path: &path,
+            a2a_version: a2a_version.as_deref(),
+            mcp_header,
+            body: body.as_ref(),
+        };
         let proto = notice::detect(&s.protocol, &info);
         // Task grace is a protocol feature: in 'auto' mode a caller could forge `a2a-version` on a
         // REST API to look like an A2A follow-up, so HTTP+JSON path heuristics only count when the
@@ -195,12 +232,23 @@ async fn request_filter(
                 // Enforcement event: the only place a Policy Violation is raised (issue #1).
                 violation(&s, pv, &c);
                 drop(hb);
-                return Flow::Break(tombstone(&s, proto, phase, &method, body.as_ref(), identified, now));
+                return Flow::Break(tombstone(
+                    &s,
+                    proto,
+                    phase,
+                    &method,
+                    body.as_ref(),
+                    identified,
+                    now,
+                ));
             }
             Decision::HeadsUp { exempt, reason } => {
                 let outcome = if exempt { "exempt" } else { "forwarded" };
                 evidence(&s, phase, outcome, &c, &rpc, ack, reason.as_deref());
-                let a2a = matches!(proto, Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson);
+                let a2a = matches!(
+                    proto,
+                    Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1 | Proto::A2aHttpJson
+                );
                 return Flow::Continue(Ctx {
                     decorate: true,
                     phase: Some(phase),
@@ -235,18 +283,43 @@ async fn request_filter(
         None if sized_json && method == "POST" => {
             let hb = hs.into_headers_body_state().await;
             let body = parse_capped(&hb.handler().body(), s.max_body_rewrite_bytes);
-            let info = ReqInfo { method: &method, path: &path, a2a_version: None, mcp_header: false, body: body.as_ref() };
+            let info = ReqInfo {
+                method: &method,
+                path: &path,
+                a2a_version: None,
+                mcp_header: false,
+                body: body.as_ref(),
+            };
             let proto = notice::detect("auto", &info);
             let a2a = matches!(proto, Proto::A2aJsonRpcLegacy | Proto::A2aJsonRpcV1);
-            (a2a, proto == Proto::Mcp, notice::jsonrpc_method(body.as_ref()).unwrap_or(method.clone()))
+            (
+                a2a,
+                proto == Proto::Mcp,
+                notice::jsonrpc_method(body.as_ref()).unwrap_or(method.clone()),
+            )
         }
         None => (false, false, method.clone()),
     };
     let exempt = s.exemption_for(c.client_id.as_deref(), now).is_some();
-    evidence(&s, phase, if exempt { "exempt" } else { "forwarded" }, &c, &rpc_method, ack, None);
+    evidence(
+        &s,
+        phase,
+        if exempt { "exempt" } else { "forwarded" },
+        &c,
+        &rpc_method,
+        ack,
+        None,
+    );
     // No Policy Violation for forwarded heads-up calls (issue #1): the evidence line above is
     // the per-call record; violations are reserved for local answers (tombstone/brownout).
-    Flow::Continue(Ctx { decorate: true, phase: Some(phase), identified, a2a, rpc: a2a || mcp, agent_card })
+    Flow::Continue(Ctx {
+        decorate: true,
+        phase: Some(phase),
+        identified,
+        a2a,
+        rpc: a2a || mcp,
+        agent_card,
+    })
 }
 
 fn parse_capped(b: &[u8], cap: usize) -> Option<Value> {
@@ -261,14 +334,19 @@ fn parse_capped(b: &[u8], cap: usize) -> Option<Value> {
 /// chunked) the request is still buffered because a JSON-RPC answer needs the request id; the
 /// parsed body is ignored above the cap.
 fn body_is_small_json(h: &dyn HeadersHandler, cap: usize, allow_unknown_length: bool) -> bool {
-    let ctype = h.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let ctype = h
+        .header("content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let media = ctype.split(';').next().unwrap_or("").trim().to_string();
     let json = media == "application/json" || media.ends_with("+json");
     let len_ok = match h.header("content-length") {
-        Some(v) => v.trim().parse::<usize>().map_or(false, |l| l <= cap),
+        Some(v) => v.trim().parse::<usize>().is_ok_and(|l| l <= cap),
         None => allow_unknown_length,
     };
-    let identity = h.header("content-encoding").map_or(true, |e| e.eq_ignore_ascii_case("identity"));
+    let identity = h
+        .header("content-encoding")
+        .is_none_or(|e| e.eq_ignore_ascii_case("identity"));
     json && len_ok && identity
 }
 
@@ -285,24 +363,35 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Set
     }
     if ctx.agent_card {
         // Clamp agent-card caching so the tombstone is seen soon after sunset.
-        h.set_header("cache-control", &format!("max-age={}", s.cache_clamp_seconds));
+        h.set_header(
+            "cache-control",
+            &format!("max-age={}", s.cache_clamp_seconds),
+        );
     }
 
     // Only JSON-RPC assets are buffered; REST/LLM responses keep streaming untouched.
     if !ctx.rpc || !s.inject_body_metadata || !hs.contains_body() {
         return;
     }
-    let ctype = h.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let ctype = h
+        .header("content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if !ctype.starts_with("application/json") {
         return; // SSE / streams / anything else: headers only, never buffer.
     }
-    if h.header("content-encoding").map_or(false, |e| !e.eq_ignore_ascii_case("identity")) {
+    if h.header("content-encoding")
+        .is_some_and(|e| !e.eq_ignore_ascii_case("identity"))
+    {
         return; // compressed body: do not touch.
     }
     // Declared length: decorate only within the cap. No length (chunked, as most MCP
     // Streamable HTTP servers and LLM APIs answer): buffer only when bufferChunkedResponses
     // is on, and leave a body larger than the cap unchanged (see decorate_capped).
-    match h.header("content-length").map(|v| v.trim().parse::<usize>()) {
+    match h
+        .header("content-length")
+        .map(|v| v.trim().parse::<usize>())
+    {
         Some(Ok(l)) if l <= s.max_body_rewrite_bytes => {}
         Some(_) => return, // too large or unparseable: headers only, never buffered.
         None if s.buffer_chunked_responses => {}
@@ -315,7 +404,11 @@ async fn response_filter(state: ResponseState, data: RequestData<Ctx>, s: Rc<Set
     if body.len() > s.max_body_rewrite_bytes {
         return; // chunked body over the cap: forwarded unchanged.
     }
-    let proto = if ctx.a2a { Proto::A2aJsonRpcV1 } else { Proto::Mcp };
+    let proto = if ctx.a2a {
+        Proto::A2aJsonRpcV1
+    } else {
+        Proto::Mcp
+    };
     let n = notice::notice(&s, phase, ctx.identified);
     if let Some(new_body) = notice::decorate_jsonrpc(&body, proto, &s, &n) {
         if let Err(e) = bs.handler().set_body(&new_body) {
@@ -342,9 +435,12 @@ async fn configure(
             // If sunsetAt itself still parses and has passed: fail CLOSED with a minimal 410, so
             // breaking the config cannot be used to re-open a retired asset (red-team R3).
             let sunset = phase::parse_sunset_only(&config.sunset_at);
-            logger::error!("[ai-asset-sunset] invalid configuration: {}", errors.join("; "));
+            logger::error!(
+                "[ai-asset-sunset] invalid configuration: {}",
+                errors.join("; ")
+            );
             let filter = on_request(move |rs: RequestState| {
-                let closed = sunset.map_or(false, |t| now_of(&timer) >= t);
+                let closed = sunset.is_some_and(|t| now_of(&timer) >= t);
                 async move {
                     if !closed {
                         let _ = rs.into_headers_state().await;
@@ -355,7 +451,10 @@ async fn configure(
                     Flow::Break(
                         Response::new(410)
                             .with_headers(vec![
-                                ("content-type".to_string(), "application/problem+json".to_string()),
+                                (
+                                    "content-type".to_string(),
+                                    "application/problem+json".to_string(),
+                                ),
                                 ("cache-control".to_string(), "no-store".to_string()),
                                 ("content-length".to_string(), body.len().to_string()),
                             ])
@@ -370,8 +469,10 @@ async fn configure(
 
     let s_req = Rc::clone(&settings);
     let s_res = Rc::clone(&settings);
-    let filter = on_request(|rs, auth| request_filter(rs, auth, Rc::clone(&s_req), &timer, &policy_violations))
-        .on_response(|rs, data| response_filter(rs, data, Rc::clone(&s_res)));
+    let filter = on_request(|rs, auth| {
+        request_filter(rs, auth, Rc::clone(&s_req), &timer, &policy_violations)
+    })
+    .on_response(|rs, data| response_filter(rs, data, Rc::clone(&s_res)));
     launcher.launch(filter).await?;
     Ok(())
 }

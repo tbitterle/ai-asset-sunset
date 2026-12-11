@@ -45,6 +45,7 @@ See `../test-plan.md` for the full local and online test plan, and `../red-team-
 - Integration tests against A2D mocks (MCP, A2A v0.3 + v1.0, LLM) on managed Omni Gateway and in Local Mode: see `test-report-2026-12-10-a2d.md` in the project folder.
 
 ## Changes
+- **1.0.2** (2026-12-11): code style only, no behaviour change. `cargo fmt` applied, `cargo clippy --all-targets` clean (GitHub issue #6).
 - **1.0.1** (2026-12-10): heads-up body notice also on chunked MCP / A2A JSON responses (new `bufferChunkedResponses`, default true); chunked bodies over `maxBodyRewriteBytes` pass unchanged.
 - **1.0.0** (2026-12-10): P4A review fixes #1–#5.
 
